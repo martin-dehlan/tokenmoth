@@ -204,11 +204,11 @@ See the GitHub issues & milestones for the roadmap — contributions welcome.
 
 ```bash
 brew install gitleaks            # one-time
-git config core.hooksPath .githooks   # enable the pre-commit hook in this clone
+bash scripts/install-git-hooks.sh     # once per clone: install the pre-commit hook
 ```
 
-- **Pre-commit hook** (`.githooks/pre-commit`) blocks any commit containing a secret.
-- **CI** (`.github/workflows/gitleaks.yml`) re-scans every push/PR as a backstop.
+- **Pre-commit hook** (`scripts/git-hooks/pre-commit`) blocks any commit containing a secret.
+- **CI** (`.github/workflows/secret-scan.yml`) runs `scripts/check_secrets.sh` on every PR as a backstop.
 - All `.env` / `.env.local` files are gitignored — keep real keys there, never in tracked files.
 
 ## Deploy (hosted tokenmoth.com)

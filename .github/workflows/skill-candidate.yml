@@ -1,0 +1,30 @@
+name: skill candidate
+
+# A PR that corrects shipped UI says what the shared skills learn from it.
+# Separate from ci.yml so that editing the PR body re-runs only this check.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# Body edits come in bursts; only the last one matters.
+concurrency:
+  group: skill-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  skill-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: corrections carry a Skill candidate line
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: bash scripts/check_skill_candidate.sh origin/${{ github.base_ref }}

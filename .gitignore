@@ -13,6 +13,15 @@ target/
 .env.tools
 *.local.env
 *.local.md
+.env.*
+!.env.example
+!.env.ci.example
+*.p8
+*.p12
+*.pem
+*.key
+service-account*.json
+supabase/.temp/
 
 # Node / Next.js
 node_modules/

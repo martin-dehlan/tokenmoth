@@ -1,0 +1,42 @@
+version: 2
+
+# Weekly, grouped: one PR for patch bumps, one for minors, per ecosystem.
+# The dashboard lives in frontend/, the API and CLI in backend/ (Cargo workspace).
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 5
+    groups:
+      npm-patches:
+        update-types:
+          - patch
+      npm-minors:
+        update-types:
+          - minor
+
+  - package-ecosystem: cargo
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 5
+    groups:
+      cargo-patches:
+        update-types:
+          - patch
+      cargo-minors:
+        update-types:
+          - minor
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
