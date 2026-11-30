@@ -7,6 +7,8 @@ import {
   groupOf,
   matchesRepoQuery,
   groupErrorMessage,
+  isBodilessStatus,
+  MAX_MERGE_REPOS,
 } from "./repoGroups.ts";
 
 const groups = [{ group: "tokenmoth", members: ["TokenMoth", "token-moth"] }];
@@ -26,23 +28,36 @@ test("planMerge: picking an existing group extends it under its own name", () =>
   });
 });
 
-test("planMerge: a picked group contributes members, never its own name", () => {
+test("planMerge: renaming a picked group is refused (its same-named raw repo can't be sent)", () => {
   const plan = planMerge(["tokenmoth", "x"], groups, "renamed");
-  assert.deepEqual(plan, { group: "renamed", repos: ["TokenMoth", "token-moth", "x"] });
-  assert.ok(!plan.repos.includes("tokenmoth"));
+  assert.ok("error" in plan);
+  assert.match(plan.error, /unmerge it first/);
 });
 
-test("planMerge: two groups merge into one, deduped", () => {
-  const two = [...groups, { group: "g2", members: ["token-moth", "y"] }];
-  assert.deepEqual(planMerge(["tokenmoth", "g2"], two, ""), {
-    group: "tokenmoth",
-    repos: ["TokenMoth", "token-moth", "y"],
-  });
+test("planMerge: a picked group under its own typed name contributes members, never its name", () => {
+  const plan = planMerge(["x", "tokenmoth"], groups, "tokenmoth");
+  assert.deepEqual(plan, { group: "tokenmoth", repos: ["x", "TokenMoth", "token-moth"] });
 });
 
-test("planMerge: nothing to merge returns null", () => {
-  assert.equal(planMerge([], [], ""), null);
-  assert.equal(planMerge(["a"], [], "a"), null);
+test("planMerge: two existing groups in one merge are refused", () => {
+  const two = [...groups, { group: "g2", members: ["y"] }];
+  assert.ok("error" in planMerge(["tokenmoth", "g2"], two, ""));
+});
+
+test("planMerge: nothing to merge or too many repos is an error", () => {
+  assert.ok("error" in planMerge([], [], ""));
+  assert.ok("error" in planMerge(["a"], [], "a"));
+  const many = Array.from({ length: MAX_MERGE_REPOS + 1 }, (_, i) => `r${i}`);
+  assert.ok("error" in planMerge(many, [], "g"));
+  assert.deepEqual(planMerge(many.slice(0, MAX_MERGE_REPOS), [], "g").repos.length, MAX_MERGE_REPOS);
+});
+
+test("isBodilessStatus: 204 relays without a body (the merge-returns-500 bug)", () => {
+  for (const s of [204, 205, 304]) assert.ok(isBodilessStatus(s), String(s));
+  for (const s of [200, 400, 401, 404, 409, 500]) assert.ok(!isBodilessStatus(s), String(s));
+  // The platform rule the relay guards against:
+  assert.throws(() => new Response("", { status: 204 }));
+  assert.doesNotThrow(() => new Response(null, { status: 204 }));
 });
 
 test("groupOf / parentGroup", () => {

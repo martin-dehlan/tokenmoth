@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { isBodilessStatus } from "@/lib/repoGroups";
 
 // Shared by the /api/repo-groups proxy routes (#224).
 export const API =
@@ -17,7 +18,7 @@ export async function token() {
 // bodiless: `new NextResponse("", { status: 204 })` throws, which turned every
 // successful dashboard merge into a 500.
 export async function relay(r: Response) {
-  if (r.status === 204) return new NextResponse(null, { status: 204 });
+  if (isBodilessStatus(r.status)) return new NextResponse(null, { status: r.status });
   return new NextResponse(await r.text(), {
     status: r.status,
     headers: { "content-type": "application/json" },

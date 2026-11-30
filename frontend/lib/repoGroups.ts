@@ -3,24 +3,36 @@
 
 export type RepoGroup = { group: string; members: string[] };
 
+/** The API's cap on repos per merge request. */
+export const MAX_MERGE_REPOS = 100;
+
+export type MergePlan = { group: string; repos: string[] } | { error: string };
+
 /**
  * Turn a dashboard selection into one POST /v1/repo-groups body.
  *
  * A picked row may already be a group. The API refuses a group name as a
  * member (that would chain groups), so a picked group contributes its members
- * instead. Without a typed name, the merge keeps the first picked group's name
- * (so merging a repo into an existing group extends it), else the first
- * picked repo's.
+ * instead. That only works while the group keeps its name: a group may fold a
+ * raw repo of the same name, which can't be sent as a member, so renaming a
+ * picked group (or folding one group into another) would leave that repo
+ * behind. Those selections are refused with a sentence instead.
+ *
+ * Without a typed name, the merge keeps the picked group's name (so a group
+ * plus a repo extends the group), else the first picked repo's.
  */
-export function planMerge(
-  picked: string[],
-  groups: RepoGroup[],
-  typedName: string,
-): { group: string; repos: string[] } | null {
+export function planMerge(picked: string[], groups: RepoGroup[], typedName: string): MergePlan {
   const byName = new Map(groups.map((g) => [g.group, g.members]));
-  const group =
-    typedName.trim() || picked.find((p) => byName.has(p)) || picked[0] || "";
-  if (!group) return null;
+  const pickedGroups = picked.filter((p) => byName.has(p));
+  const group = typedName.trim() || pickedGroups[0] || picked[0] || "";
+  if (pickedGroups.some((g) => g !== group)) {
+    return {
+      error:
+        pickedGroups.length > 1
+          ? "Pick at most one existing group per merge. Unmerge the other one first."
+          : "To rename a group, unmerge it first, then merge its repos under the new name.",
+    };
+  }
 
   const repos: string[] = [];
   for (const p of picked) {
@@ -28,7 +40,11 @@ export function planMerge(
       if (r !== group && !repos.includes(r)) repos.push(r);
     }
   }
-  return repos.length > 0 ? { group, repos } : null;
+  if (repos.length === 0) return { error: "Pick at least two repos to merge." };
+  if (repos.length > MAX_MERGE_REPOS) {
+    return { error: `Merge at most ${MAX_MERGE_REPOS} repos at once.` };
+  }
+  return { group, repos };
 }
 
 /** Group lookup by display name. */
@@ -55,16 +71,25 @@ export function matchesRepoQuery(name: string, members: string[] | undefined, q:
 export function groupErrorMessage(status: number, action: "merge" | "unmerge"): string {
   switch (status) {
     case 400:
-      return "Names can't be empty, contain slashes or be longer than 100 characters.";
+      return "Names can't be empty, contain slashes or be longer than 100 characters, and one merge takes at most 100 repos.";
     case 401:
       return "Your session has expired. Sign in again.";
     case 404:
       return "That group no longer exists. Refresh the page.";
     case 409:
-      return "One of these repos already belongs to another group. Remove it from that group first.";
+      return "That name or one of these repos already belongs to another group. Remove it from that group first.";
     default:
       return action === "merge"
         ? "Couldn't merge right now. Try again."
         : "Couldn't unmerge right now. Try again.";
   }
+}
+
+/**
+ * Statuses that must not carry a body. A Response built with a body (even "")
+ * and one of these throws, which is how a successful merge (204) used to reach
+ * the browser as a 500. Used by the /api/repo-groups relay.
+ */
+export function isBodilessStatus(status: number): boolean {
+  return status === 101 || status === 204 || status === 205 || status === 304;
 }

@@ -10,17 +10,21 @@ import { unmergeRepoGroup } from "@/lib/data";
 export default function GroupControls({ group, members }: { group: string; members: string[] }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
   const [err, setErr] = useState<string | null>(null);
+  const pending = busy || refreshing;
 
   async function run(action: () => Promise<void>, redirectHome = false) {
     setBusy(true);
     setErr(null);
     try {
       await action();
-      if (redirectHome) router.push("/");
-      else router.refresh();
+      // The component stays mounted on refresh; the transition keeps the
+      // buttons pending until the new data is in, then frees them.
+      startRefresh(() => (redirectHome ? router.push("/") : router.refresh()));
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Couldn't unmerge right now. Try again.");
+    } finally {
       setBusy(false);
     }
   }
@@ -33,11 +37,12 @@ export default function GroupControls({ group, members }: { group: string; membe
         </span>
         <button
           type="button"
-          disabled={busy}
+          disabled={pending}
+          aria-busy={pending}
           onClick={() => run(() => unmergeRepoGroup(group), true)}
           className="btn text-muted hover:text-ink disabled:opacity-40 ml-auto"
         >
-          {busy ? "…" : "unmerge all"}
+          {pending ? "unmerging…" : "unmerge all"}
         </button>
       </div>
       <ul className="flex flex-wrap gap-1.5">
@@ -45,7 +50,7 @@ export default function GroupControls({ group, members }: { group: string; membe
           <li key={m}>
             <button
               type="button"
-              disabled={busy}
+              disabled={pending}
               onClick={() => run(() => unmergeRepoGroup(group, m))}
               title={`remove ${m} from this group`}
               className="font-mono text-[11px] text-muted hover:text-ink border border-hair rounded-btn px-2 py-0.5 disabled:opacity-40"
@@ -55,7 +60,11 @@ export default function GroupControls({ group, members }: { group: string; membe
           </li>
         ))}
       </ul>
-      {err && <div className="mt-2 text-[11px] text-warn">{err}</div>}
+      {err && (
+        <div role="alert" className="mt-2 text-ui text-warn">
+          {err}
+        </div>
+      )}
     </div>
   );
 }
@@ -94,13 +103,18 @@ export function MemberOfGroup({ repo, group }: { repo: string; group: string }) 
         <button
           type="button"
           disabled={busy || refreshing}
+          aria-busy={busy || refreshing}
           onClick={remove}
           className="btn text-muted hover:text-ink disabled:opacity-40 ml-auto"
         >
-          {busy || refreshing ? "…" : "remove from group"}
+          {busy || refreshing ? "removing…" : "remove from group"}
         </button>
       </div>
-      {err && <div className="mt-2 text-ui text-warn">{err}</div>}
+      {err && (
+        <div role="alert" className="mt-2 text-ui text-warn">
+          {err}
+        </div>
+      )}
     </div>
   );
 }

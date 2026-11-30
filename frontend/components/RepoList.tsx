@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import RepoBreaker from "./RepoBreaker";
 import RevealOnView from "./RevealOnView";
 import { RepoUsage, RepoGroup, INSTRUMENT_COLORS, mergeRepoGroup } from "@/lib/data";
-import { planMerge, groupOf, matchesRepoQuery } from "@/lib/repoGroups";
+import { planMerge, groupOf, matchesRepoQuery, MAX_MERGE_REPOS } from "@/lib/repoGroups";
 
 type Sort = "tokens" | "sessions" | "recent";
 
@@ -54,7 +54,7 @@ export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; g
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(repo)) next.delete(repo);
-      else next.add(repo);
+      else if (next.size < MAX_MERGE_REPOS) next.add(repo);
       return next;
     });
   }
@@ -69,9 +69,10 @@ export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; g
   async function doMerge() {
     // A picked row that is already a group contributes its members (the API
     // refuses a group name as a member).
-    const plan = picked.size >= 2 ? planMerge([...picked], groups, groupName) : null;
-    if (!plan) {
-      setErr("Pick at least two repos to merge.");
+    const plan =
+      picked.size >= 2 ? planMerge([...picked], groups, groupName) : { error: "Pick at least two repos to merge." };
+    if ("error" in plan) {
+      setErr(plan.error);
       return;
     }
     setBusy(true);
@@ -136,13 +137,18 @@ export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; g
             type="button"
             onClick={doMerge}
             disabled={busy || refreshing || picked.size < 2}
+            aria-busy={busy || refreshing}
             className="btn text-accent hover:text-ink disabled:opacity-40"
           >
             {busy || refreshing ? "merging…" : "merge"}
           </button>
         </div>
       )}
-      {err && <div className="mb-3 text-[11px] text-warn">{err}</div>}
+      {err && (
+        <div role="alert" className="mb-3 text-ui text-warn">
+          {err}
+        </div>
+      )}
 
       {sorted.length === 0 ? (
         <div className="text-[12px] text-faint py-6 text-center">no repos match “{q}”.</div>
