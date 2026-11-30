@@ -176,7 +176,13 @@ async fn build_app() -> anyhow::Result<Router> {
         rate: Arc::new(RateLimiter::per_minute(rpm)),
         jwks: Arc::new(jwks),
     };
-    Ok(Router::new()
+    Ok(router(state))
+}
+
+/// Every route + middleware over a ready `AppState`. Split from `build_app` so
+/// the DB integration tests (`db_tests`) drive the real router.
+fn router(state: AppState) -> Router {
+    Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/v1/telemetry", post(ingest))
         .route("/v1/repos", get(list_repos))
@@ -197,7 +203,7 @@ async fn build_app() -> anyhow::Result<Router> {
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
-        .with_state(state))
+        .with_state(state)
 }
 
 /// Long-running HTTP server (local, docker-compose, Render).
@@ -2069,6 +2075,9 @@ fn internal<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     tracing::error!(error = %e, "internal server error");
     (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
 }
+
+#[cfg(test)]
+mod db_tests;
 
 #[cfg(test)]
 mod tests {
