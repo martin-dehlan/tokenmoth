@@ -790,7 +790,10 @@ struct CreateGroupBody {
 }
 
 /// `POST /v1/repo-groups` — merge `repos` into `group`. Idempotent: re-merging the
-/// same set is a no-op (upsert on the (user_id, repo) primary key).
+/// same set is a no-op (upsert on the (user_id, repo) primary key). A repo that
+/// already sits in another group is MOVED to `group` (a repo has at most one
+/// group): this is how `tokenmoth group add` regroups. The dashboard can't do it
+/// by accident, because a folded repo isn't a pickable row there.
 async fn create_repo_group(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -798,20 +801,41 @@ async fn create_repo_group(
 ) -> Result<StatusCode, (StatusCode, String)> {
     let user_id = auth_any(&st, &headers).await?;
     let group = body.group.trim().to_string();
-    if group.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "group name is required".to_string()));
+    if let Err(msg) = check_group_name(&group, "group name") {
+        return Err((StatusCode::BAD_REQUEST, msg));
     }
-    // Normalize + drop blanks; a repo cannot map to itself-as-a-different-group is
-    // fine, but a self-map (repo == group) is just a no-op alias we skip.
-    let repos: Vec<String> = body
-        .repos
-        .into_iter()
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty() && *r != group)
-        .collect();
+    if body.repos.len() > MAX_GROUP_REPOS {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("at most {MAX_GROUP_REPOS} repos per request"),
+        ));
+    }
+    // Trim, dedupe, and skip a self-map (repo == group): a repo named like its
+    // group already folds into it via coalesce(group_name, repo).
+    let mut repos: Vec<String> = Vec::new();
+    for raw in body.repos {
+        let r = raw.trim().to_string();
+        if r.is_empty() || r == group || repos.contains(&r) {
+            continue;
+        }
+        if let Err(msg) = check_name(&r, "repo name", MAX_REPO_NAME_CHARS) {
+            return Err((StatusCode::BAD_REQUEST, msg));
+        }
+        repos.push(r);
+    }
     if repos.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "at least one repo is required".to_string()));
     }
+
+    // Checks + upsert run in one transaction under a per-user lock, so two
+    // concurrent merges (dashboard + CLI) can't each pass the chain checks and
+    // together build a 2-level chain.
+    let mut tx = st.db.begin().await.map_err(internal)?;
+    sqlx::query("select pg_advisory_xact_lock(hashtext('repo_aliases:' || $1::text))")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
 
     // Guard against a 2-level chain: a repo that is itself an existing group name
     // would orphan that group's members. Reject rather than silently flatten.
@@ -821,13 +845,31 @@ async fn create_repo_group(
     )
     .bind(user_id)
     .bind(&repos)
-    .fetch_optional(&st.db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
     if let Some(c) = clash {
         return Err((
             StatusCode::CONFLICT,
             format!("`{c}` is already a group name; remove that group first"),
+        ));
+    }
+    // ...and the reverse: naming the group after a repo that already sits in a
+    // DIFFERENT group would show that repo's rows under one name and the new
+    // group's under the same name, split. Move it out of its group first.
+    let taken: Option<String> = sqlx::query_scalar(
+        "select group_name from repo_aliases
+          where user_id = $1 and repo = $2 and group_name <> $2 limit 1",
+    )
+    .bind(user_id)
+    .bind(&group)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if let Some(other) = taken {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("`{group}` is a member of group `{other}`; remove it from that group first"),
         ));
     }
 
@@ -839,11 +881,46 @@ async fn create_repo_group(
     .bind(user_id)
     .bind(&repos)
     .bind(&group)
-    .execute(&st.db)
+    .execute(&mut *tx)
     .await
     .map_err(internal)?;
 
+    tx.commit().await.map_err(internal)?;
+
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Upper bound on repos merged in one request (a page of the dashboard list).
+const MAX_GROUP_REPOS: usize = 100;
+
+/// Group names are display labels and URL path segments.
+const MAX_GROUP_NAME_CHARS: usize = 100;
+/// Member names are git basenames from ingest, which caps nothing itself, so
+/// the cap is the filesystem's own per-name limit (NAME_MAX = 255): every repo
+/// ingest can produce stays groupable, while one request can't store
+/// arbitrarily long strings.
+const MAX_REPO_NAME_CHARS: usize = 255;
+
+fn check_group_name(name: &str, what: &str) -> Result<(), String> {
+    check_name(name, what, MAX_GROUP_NAME_CHARS)
+}
+
+/// Non-empty, at most `max` chars, no control chars, and not path-like or a
+/// drive/fs root (same rule as ingested repo names, `is_repo_rootish`). The
+/// message never echoes the rejected value.
+fn check_name(name: &str, what: &str, max: usize) -> Result<(), String> {
+    if name.is_empty() {
+        return Err(format!("{what} is required"));
+    }
+    if name.chars().count() > max {
+        return Err(format!("{what} is too long (max {max} characters)"));
+    }
+    if name.chars().any(char::is_control) || is_repo_rootish(name) {
+        return Err(format!(
+            "{what} is not valid (no slashes, control characters or drive roots)"
+        ));
+    }
+    Ok(())
 }
 
 /// `DELETE /v1/repo-groups/:group` — unmerge: drop every alias for the group so
@@ -861,7 +938,8 @@ async fn delete_repo_group(
     Query(q): Query<DeleteGroupQuery>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let user_id = auth_any(&st, &headers).await?;
-    let affected = match q.member.filter(|m| !m.is_empty()) {
+    let group = group.trim().to_string();
+    let affected = match q.member.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
         Some(member) => sqlx::query(
             "delete from repo_aliases where user_id = $1 and group_name = $2 and repo = $3",
         )
