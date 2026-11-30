@@ -737,7 +737,7 @@ async fn repo_groups_validate_names_and_block_chains() {
         post("a/b", &["a"]),
         post("..", &["a"]),
         post("g", &["C:"]),
-        post("g", &["x\ny"]),
+        post("g\tx", &["a"]),
         post(&"x".repeat(101), &["a"]),
     ] {
         let (s, _) = call(
@@ -750,6 +750,31 @@ async fn repo_groups_validate_names_and_block_chains() {
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
     }
+    // Repo names follow ingest's rule only: a long ingested basename is groupable.
+    let long = "r".repeat(150);
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(post("long", &[&long])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        "/v1/repo-groups/%20long%20",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::NO_CONTENT,
+        "DELETE trims the group name like POST"
+    );
+
     let too_many: Vec<String> = (0..101).map(|i| format!("r{i}")).collect();
     let (s, _) = call(
         &app,

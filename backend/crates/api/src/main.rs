@@ -815,14 +815,26 @@ async fn create_repo_group(
         if r.is_empty() || r == group || repos.contains(&r) {
             continue;
         }
-        if let Err(msg) = check_group_name(&r, "repo name") {
-            return Err((StatusCode::BAD_REQUEST, msg));
+        // Repo names come from ingest, which only rejects root-like names
+        // (`clean_repo`); apply the same rule so every listed repo is groupable.
+        if is_repo_rootish(&r) {
+            return Err((StatusCode::BAD_REQUEST, format!("repo name `{r}` is not a valid name")));
         }
         repos.push(r);
     }
     if repos.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "at least one repo is required".to_string()));
     }
+
+    // Checks + upsert run in one transaction under a per-user lock, so two
+    // concurrent merges (dashboard + CLI) can't each pass the chain checks and
+    // together build a 2-level chain.
+    let mut tx = st.db.begin().await.map_err(internal)?;
+    sqlx::query("select pg_advisory_xact_lock(hashtext('repo_aliases:' || $1::text))")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
 
     // Guard against a 2-level chain: a repo that is itself an existing group name
     // would orphan that group's members. Reject rather than silently flatten.
@@ -832,7 +844,7 @@ async fn create_repo_group(
     )
     .bind(user_id)
     .bind(&repos)
-    .fetch_optional(&st.db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
     if let Some(c) = clash {
@@ -850,7 +862,7 @@ async fn create_repo_group(
     )
     .bind(user_id)
     .bind(&group)
-    .fetch_optional(&st.db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(internal)?;
     if let Some(other) = taken {
@@ -868,9 +880,11 @@ async fn create_repo_group(
     .bind(user_id)
     .bind(&repos)
     .bind(&group)
-    .execute(&st.db)
+    .execute(&mut *tx)
     .await
     .map_err(internal)?;
+
+    tx.commit().await.map_err(internal)?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -878,7 +892,7 @@ async fn create_repo_group(
 /// Upper bound on repos merged in one request (a page of the dashboard list).
 const MAX_GROUP_REPOS: usize = 100;
 
-/// Group and repo names are display labels and URL path segments: non-empty,
+/// Group names are display labels and URL path segments: non-empty,
 /// at most 100 chars, no control chars, and not path-like or a drive/fs root
 /// (same rule as ingested repo names, `is_repo_rootish`).
 fn check_group_name(name: &str, what: &str) -> Result<(), String> {
@@ -909,6 +923,7 @@ async fn delete_repo_group(
     Query(q): Query<DeleteGroupQuery>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let user_id = auth_any(&st, &headers).await?;
+    let group = group.trim().to_string();
     let affected = match q.member.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
         Some(member) => sqlx::query(
             "delete from repo_aliases where user_id = $1 and group_name = $2 and repo = $3",
