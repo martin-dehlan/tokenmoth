@@ -16,6 +16,7 @@ target/
 .env.*
 !.env.example
 !.env.ci.example
+!.env.tools.example
 *.p8
 *.p12
 *.pem
