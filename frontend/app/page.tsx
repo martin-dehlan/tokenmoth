@@ -7,7 +7,7 @@ import AnnotatedChart from "@/components/AnnotatedChart";
 import Optimizer from "@/components/Optimizer";
 import Landing from "@/components/Landing";
 import BudgetBanner from "@/components/BudgetBanner";
-import { fetchDashboard, fetchBudget, fmtTokens, fmtUsd, fmtChartLabel, padSeriesToWindow, chartUnitLabel, distinctDays } from "@/lib/data";
+import { fetchDashboard, fetchBudget, fetchRepoGroups, fmtTokens, fmtUsd, fmtChartLabel, padSeriesToWindow, chartUnitLabel, distinctDays } from "@/lib/data";
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
 import { createClient } from "@/lib/supabase/server";
 import { getTimezone } from "@/lib/tz";
@@ -36,7 +36,11 @@ export default async function Dashboard({
 
   // Dashboard + budget are independent — fetch them in parallel. (Monthly
   // budget is window-independent: always the current calendar month.)
-  const [dashboard, budget] = await Promise.all([fetchDashboard(token, since, tz), fetchBudget(token)]);
+  const [dashboard, budget, groups] = await Promise.all([
+    fetchDashboard(token, since, tz),
+    fetchBudget(token),
+    fetchRepoGroups(token),
+  ]);
   const { repos, series, models, trends, apiCostUsd, overheadByHook, mcpUsage, avgBaselineTokens, source, error } =
     dashboard;
   const live = source === "live";
@@ -206,7 +210,7 @@ export default async function Dashboard({
                 </Link>
               </div>
             ) : (
-              <RepoList repos={ranked} />
+              <RepoList repos={ranked} groups={live ? groups : []} />
             )}
           </section>
 

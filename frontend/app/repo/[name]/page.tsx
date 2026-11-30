@@ -3,7 +3,8 @@ import TopRail from "@/components/TopRail";
 import AnnotatedChart from "@/components/AnnotatedChart";
 import SessionList from "@/components/SessionList";
 import RevealOnView from "@/components/RevealOnView";
-import GroupControls from "@/components/GroupControls";
+import GroupControls, { MemberOfGroup } from "@/components/GroupControls";
+import { groupOf, parentGroup } from "@/lib/repoGroups";
 import { fetchRepoSeries, fetchSessions, fetchRepoGroups, fmtTokens, fmtChartLabel, padSeriesToWindow, distinctDays } from "@/lib/data";
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
 import { createClient } from "@/lib/supabase/server";
@@ -36,8 +37,10 @@ export default async function RepoDetail({
     fetchRepoGroups(session?.access_token ?? ""),
   ]);
   const live = source === "live";
-  // If this repo is actually a group, surface its members + unmerge controls.
-  const group = groups.find((g) => g.group === name);
+  // If this repo is actually a group, surface its members + unmerge controls;
+  // if it is a raw repo merged into a group, say which and offer to pull it out.
+  const group = groupOf(groups, name);
+  const parent = group ? undefined : parentGroup(groups, name);
 
   const sum = points.reduce(
     (a, p) => ({
@@ -86,6 +89,11 @@ export default async function RepoDetail({
             {group && (
               <div className="mb-5">
                 <GroupControls group={group.group} members={group.members} />
+              </div>
+            )}
+            {parent && (
+              <div className="mb-5">
+                <MemberOfGroup repo={name} group={parent.group} />
               </div>
             )}
 

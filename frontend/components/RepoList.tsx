@@ -1,16 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import RepoBreaker from "./RepoBreaker";
 import RevealOnView from "./RevealOnView";
-import { RepoUsage, INSTRUMENT_COLORS, mergeRepoGroup } from "@/lib/data";
+import { RepoUsage, RepoGroup, INSTRUMENT_COLORS, mergeRepoGroup } from "@/lib/data";
+import { planMerge, groupOf, matchesRepoQuery } from "@/lib/repoGroups";
 
 type Sort = "tokens" | "sessions" | "recent";
 
 const COLLAPSED = 5;
 
-export default function RepoList({ repos }: { repos: RepoUsage[] }) {
+export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; groups?: RepoGroup[] }) {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("tokens");
@@ -21,18 +23,32 @@ export default function RepoList({ repos }: { repos: RepoUsage[] }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [groupName, setGroupName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
   const [err, setErr] = useState<string | null>(null);
+  // Grouped rows whose member list is open.
+  const [open, setOpen] = useState<Set<string>>(new Set());
 
   const max = Math.max(1, ...repos.map((r) => r.totalTokens));
-  const filtered = repos.filter((r) => r.repo.toLowerCase().includes(q.trim().toLowerCase()));
+  // Search also matches the members of a grouped row (find `token-moth` inside `tokenmoth`).
+  const filtered = repos.filter((r) => matchesRepoQuery(r.repo, groupOf(groups, r.repo)?.members, q));
   const sorted = [...filtered].sort((a, b) => {
     if (sort === "sessions") return b.sessions - a.sessions;
     if (sort === "recent") return a.lastActive < b.lastActive ? 1 : -1;
     return b.totalTokens - a.totalTokens;
   });
   // Show the top N by default; the long tail expands on demand (lean list).
-  const visible = expanded ? sorted : sorted.slice(0, COLLAPSED);
+  // While picking repos to merge, every row is selectable.
+  const visible = expanded || selecting ? sorted : sorted.slice(0, COLLAPSED);
   const hidden = sorted.length - visible.length;
+
+  function toggleOpen(repo: string) {
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(repo)) next.delete(repo);
+      else next.add(repo);
+      return next;
+    });
+  }
 
   function toggle(repo: string) {
     setPicked((prev) => {
@@ -51,20 +67,21 @@ export default function RepoList({ repos }: { repos: RepoUsage[] }) {
   }
 
   async function doMerge() {
-    const reposToMerge = [...picked];
-    const group = groupName.trim() || reposToMerge[0];
-    if (reposToMerge.length < 2) {
-      setErr("pick at least two repos to merge");
+    // A picked row that is already a group contributes its members (the API
+    // refuses a group name as a member).
+    const plan = picked.size >= 2 ? planMerge([...picked], groups, groupName) : null;
+    if (!plan) {
+      setErr("Pick at least two repos to merge.");
       return;
     }
     setBusy(true);
     setErr(null);
     try {
-      await mergeRepoGroup(group, reposToMerge);
+      await mergeRepoGroup(plan.group, plan.repos);
       resetMerge();
-      router.refresh(); // re-fetch SSR data → folded rows appear
+      startRefresh(() => router.refresh()); // re-fetch SSR data → folded rows appear
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "merge failed");
+      setErr(e instanceof Error ? e.message : "Couldn't merge right now. Try again.");
     } finally {
       setBusy(false);
     }
@@ -111,16 +128,17 @@ export default function RepoList({ repos }: { repos: RepoUsage[] }) {
           <input
             value={groupName}
             onChange={(e) => setGroupName(e.target.value)}
-            placeholder="group name (defaults to first)"
+            placeholder="group name (optional)"
+            aria-label="group name"
             className="border border-line rounded-btn px-2 py-1 text-[12px] bg-surface focus:outline-none focus:border-accent ml-auto min-w-[10rem]"
           />
           <button
             type="button"
             onClick={doMerge}
-            disabled={busy || picked.size < 2}
+            disabled={busy || refreshing || picked.size < 2}
             className="btn text-accent hover:text-ink disabled:opacity-40"
           >
-            {busy ? "merging…" : "merge"}
+            {busy || refreshing ? "merging…" : "merge"}
           </button>
         </div>
       )}
@@ -148,16 +166,24 @@ export default function RepoList({ repos }: { repos: RepoUsage[] }) {
                       repo={r}
                       max={max}
                       color={INSTRUMENT_COLORS[i % INSTRUMENT_COLORS.length]}
+                      groupSize={groupOf(groups, r.repo)?.members.length}
                     />
                   </span>
                 </label>
               ) : (
-                <RepoBreaker
+                <GroupedRow
                   key={r.repo}
-                  repo={r}
-                  max={max}
-                  color={INSTRUMENT_COLORS[i % INSTRUMENT_COLORS.length]}
-                />
+                  members={groupOf(groups, r.repo)?.members}
+                  open={open.has(r.repo)}
+                  onToggle={() => toggleOpen(r.repo)}
+                >
+                  <RepoBreaker
+                    repo={r}
+                    max={max}
+                    color={INSTRUMENT_COLORS[i % INSTRUMENT_COLORS.length]}
+                    groupSize={groupOf(groups, r.repo)?.members.length}
+                  />
+                </GroupedRow>
               ),
             )}
           </RevealOnView>
@@ -173,5 +199,50 @@ export default function RepoList({ repos }: { repos: RepoUsage[] }) {
         </>
       )}
     </>
+  );
+}
+
+// A repo row; when the row is a group, a small disclosure under it lists the
+// member repos, each linking to its own drill-down page.
+function GroupedRow({
+  members,
+  open,
+  onToggle,
+  children,
+}: {
+  members?: string[];
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  if (!members) return <>{children}</>;
+  return (
+    <div>
+      {children}
+      <div className="pb-2 -mt-1">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="text-[10px] tracking-label text-faint hover:text-ink transition-colors rounded-btn focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          {open ? "hide" : "show"} {members.length} merged repo{members.length === 1 ? "" : "s"}
+        </button>
+        {open && (
+          <ul className="mt-1.5 flex flex-wrap gap-1.5">
+            {members.map((m) => (
+              <li key={m}>
+                <Link
+                  href={`/repo/${encodeURIComponent(m)}`}
+                  className="font-mono text-[11px] text-muted hover:text-ink border border-hair rounded-btn px-2 py-0.5"
+                >
+                  {m}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
   );
 }
