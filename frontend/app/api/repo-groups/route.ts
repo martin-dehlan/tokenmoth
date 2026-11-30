@@ -1,28 +1,15 @@
-import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { NextRequest } from "next/server";
+import { API, relay, token } from "./relay";
 
 // Proxy → /v1/repo-groups with the signed-in user's JWT (kept server-side).
 // GET lists the user's repo groups + members; POST merges repos into a group
 // (#224). DELETE lives in [group]/route.ts.
-const API = process.env.TOKENMOTH_API_URL ?? process.env.NEXT_PUBLIC_TOKENMOTH_API_URL ?? "http://localhost:8080";
-
-async function token() {
-  const supabase = createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  return session?.access_token ?? "";
-}
-
 export async function GET() {
   const r = await fetch(`${API}/v1/repo-groups`, {
     headers: { Authorization: `Bearer ${await token()}` },
     cache: "no-store",
   });
-  return new NextResponse(await r.text(), {
-    status: r.status,
-    headers: { "content-type": "application/json" },
-  });
+  return relay(r);
 }
 
 export async function POST(req: NextRequest) {
@@ -32,8 +19,5 @@ export async function POST(req: NextRequest) {
     body: await req.text(),
     cache: "no-store",
   });
-  return new NextResponse(await r.text(), {
-    status: r.status,
-    headers: { "content-type": "application/json" },
-  });
+  return relay(r);
 }

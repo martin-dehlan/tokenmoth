@@ -7,10 +7,13 @@ export default function RepoBreaker({
   repo,
   max,
   color,
+  groupSize,
 }: {
   repo: RepoUsage;
   max: number;
   color: string;
+  /** Set when this row is a group: how many raw repos it folds. */
+  groupSize?: number;
 }) {
   const width = Math.max(2, Math.round((repo.totalTokens / Math.max(1, max)) * 100));
 
@@ -25,6 +28,7 @@ export default function RepoBreaker({
           {repo.repo}
         </div>
         <div className="text-[10px] italic text-faint truncate">
+          {groupSize ? `grouped · ${groupSize} merged · ` : ""}
           {repo.sessions} sessions · {relativeTime(repo.lastActive)}
         </div>
       </div>

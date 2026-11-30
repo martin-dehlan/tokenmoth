@@ -7,6 +7,10 @@
    of component rules. */
 :root {
   color-scheme: light;
+  /* Small UI text sizes (same in both themes). Older code still writes
+     text-[10px] / text-[11px]; new code uses text-2xs / text-ui. */
+  --text-2xs: 10px;
+  --text-ui: 11px;
   --canvas: #fbfbfa; /* warm off-white notebook canvas */
   --surface: #ffffff;
   --ink: #1f2328; /* near-black text */
