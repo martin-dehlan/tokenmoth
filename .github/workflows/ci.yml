@@ -60,3 +60,28 @@ jobs:
         run: npx tsc --noEmit
       - name: Build
         run: npm run build
+
+  skills-checks:
+    name: skills checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the diff check needs the base branch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # Copies from the skills repo (scripts/, synced by sync.sh --stack web). They find the
+      # Next.js app as the nearest package.json, so they run from frontend/.
+      # check_web_layers.mjs is not wired yet: lib/data.ts mixes server env reads with
+      # helpers that client components import (see CLAUDE.md, Not adopted yet).
+      - name: ui rules (added lines)
+        if: github.event_name == 'pull_request'
+        working-directory: frontend
+        run: node ../scripts/check_web_ui_rules.mjs origin/${{ github.base_ref }}
+      - name: release gates
+        working-directory: frontend
+        run: node ../scripts/check_web_release.mjs
+      # The drift check (sync.sh --check) runs locally only: the skills repo is private, so
+      # this public repo's GITHUB_TOKEN cannot clone it (CLAUDE.md, Commands).

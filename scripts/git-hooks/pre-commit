@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# skills@a6aeaf3 (managed by skills/sync.sh, edit it there)
+# Pre-commit hook: block the commit if staged changes contain a secret.
+# Installed by `bash scripts/install-git-hooks.sh`.
+set -euo pipefail
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "gitleaks not installed: brew install gitleaks" >&2
+  exit 1   # a missing scanner is how leaks happen, so fail loud
+fi
+
+root="$(git rev-parse --show-toplevel)"
+# The config of the app this hook belongs to (<app>/scripts/git-hooks/pre-commit, the app at the
+# repo root or a folder below it), else the one at the repo root.
+config="$root/.gitleaks.toml"
+app="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd -P)" || app=""
+# No git call to confirm the folder: in a linked worktree git hands hooks a GIT_DIR, and a
+# toplevel asked for from the app folder is then the app folder itself.
+if [ -n "$app" ] && [ -f "$app/.gitleaks.toml" ]; then
+  config="$app/.gitleaks.toml"
+fi
+# gitleaks exits 1 for a leak and for its own errors alike, so leaks get their own exit code.
+code=0
+gitleaks git --pre-commit --staged --redact --no-banner --exit-code 3 \
+  --config "$config" "$root" || code=$?
+if [ "$code" = 3 ]; then
+  echo >&2
+  echo "Commit blocked: a secret-shaped value is staged." >&2
+  echo "  Real secret → unstage it and move it into the right env file." >&2
+  echo "  False positive → add a narrow allowlist entry to .gitleaks.toml with a reason." >&2
+  exit 1
+elif [ "$code" != 0 ]; then
+  echo >&2
+  echo "Commit blocked: gitleaks could not run (exit $code), so nothing was scanned." >&2
+  echo "  Its message is above; a usual cause is a missing or broken $config." >&2
+  exit 1
+fi

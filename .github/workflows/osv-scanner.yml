@@ -1,0 +1,58 @@
+name: OSV-Scanner
+
+# Dependency-vulnerability scan. OSV-Scanner reads backend/Cargo.lock,
+# frontend/package-lock.json and the GitHub Actions pins, and reports known
+# vulnerabilities from the OSV database.
+#
+#   - On PRs: scan only NEW vulnerabilities the branch introduces (fails the PR).
+#   - Weekly, on a release tag, or by hand: scan ALL known vulnerabilities.
+#
+# SARIF upload is off. The reusable workflows default `upload-sarif: true`,
+# which pushes results to Security > Code Scanning — a GitHub Advanced
+# Security feature. It is free for this public repo but must be enabled in
+# the repo settings first; until then the upload step hard-fails ("Code
+# scanning is not enabled for this repository") and reds the check even
+# when the scan itself found nothing.
+#
+# `fail-on-vuln` is independent of the upload, so the gate is unaffected:
+# a real vulnerability still fails the run, it just reports in the job log
+# instead of the Security tab. Once code scanning is enabled, flip both
+# inputs back to true to get the dashboard back.
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    branches: [main]
+  schedule:
+    - cron: '30 12 * * 1'
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# `security-events: write` stays even though nothing is uploaded: both
+# reusable workflows *declare* it themselves, and a called workflow may
+# not request more than the caller grants. Dropping it here doesn't
+# tighten anything — it just makes the workflow fail to load at all
+# (startup_failure, before any job runs).
+permissions:
+  actions: read
+  security-events: write
+  contents: read
+
+concurrency:
+  group: osv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan-pr:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      upload-sarif: false
+
+  scan-scheduled:
+    if: github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      upload-sarif: false

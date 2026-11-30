@@ -5,3 +5,9 @@
 /frontend/.next
 /frontend/.env*
 /frontend/tsconfig.tsbuildinfo
+# key files inside frontend/ (templates/secrets/vercelignore.txt); root files never upload
+/frontend/**/*.pem
+/frontend/**/*.key
+/frontend/**/*.p12
+/frontend/**/*service-account*.json
+/frontend/**/serviceAccount*.json
