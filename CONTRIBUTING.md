@@ -42,7 +42,8 @@ cd frontend && npm install && npm run dev   # http://localhost:3000
     skipped unless `TOKENMOTH_TEST_DATABASE_URL` points at a disposable server;
     each test creates its own database there:
     ```bash
-    docker run -d --name tm-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:16-alpine
+    docker run -d --name tm-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 \
+      postgres:16-alpine -c fsync=off -c synchronous_commit=off   # fast throwaway DB
     TOKENMOTH_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:55432/postgres cargo test
     ```
 - **Frontend:** `npm run lint` and a successful `npm run build`
