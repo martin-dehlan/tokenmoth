@@ -65,7 +65,10 @@ pub(crate) async fn empty_db() -> Option<TestDb> {
 /// Fresh database with every migration applied (what the API runs on start).
 pub(crate) async fn migrated_db() -> Option<TestDb> {
     let db = empty_db().await?;
-    MIGRATOR.run(&db.pool).await.expect("migrations apply on a fresh database");
+    MIGRATOR
+        .run(&db.pool)
+        .await
+        .expect("migrations apply on a fresh database");
     Some(db)
 }
 
@@ -73,7 +76,11 @@ pub(crate) async fn migrated_db() -> Option<TestDb> {
 async fn migrate_up_to(pool: &PgPool, max_version: i64) {
     let partial = Migrator {
         migrations: Cow::Owned(
-            MIGRATOR.iter().filter(|m| m.version <= max_version).cloned().collect(),
+            MIGRATOR
+                .iter()
+                .filter(|m| m.version <= max_version)
+                .cloned()
+                .collect(),
         ),
         ..Migrator::DEFAULT
     };
@@ -107,7 +114,9 @@ pub(crate) async fn insert_session(pool: &PgPool, user: uuid::Uuid, repo: &str, 
 
 #[tokio::test]
 async fn migrations_apply_on_fresh_db_and_create_repo_aliases() {
-    let Some(db) = migrated_db().await else { return };
+    let Some(db) = migrated_db().await else {
+        return;
+    };
 
     let cols: Vec<(String, String, String)> = sqlx::query_as(
         "select column_name::text, data_type::text, is_nullable::text
@@ -119,7 +128,10 @@ async fn migrations_apply_on_fresh_db_and_create_repo_aliases() {
     .unwrap();
     let names: Vec<&str> = cols.iter().map(|c| c.0.as_str()).collect();
     assert_eq!(names, ["user_id", "repo", "group_name", "created_at"]);
-    assert!(cols.iter().all(|c| c.2 == "NO"), "every column is NOT NULL: {cols:?}");
+    assert!(
+        cols.iter().all(|c| c.2 == "NO"),
+        "every column is NOT NULL: {cols:?}"
+    );
 
     // Reverse-lookup index used to fold group members.
     let idx: Option<String> = sqlx::query_scalar(
@@ -132,12 +144,11 @@ async fn migrations_apply_on_fresh_db_and_create_repo_aliases() {
     assert!(idx.is_some());
 
     // CLAUDE.md invariant 6: every app table has RLS on (0016).
-    let rls: bool = sqlx::query_scalar(
-        "select relrowsecurity from pg_class where relname = 'repo_aliases'",
-    )
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
+    let rls: bool =
+        sqlx::query_scalar("select relrowsecurity from pg_class where relname = 'repo_aliases'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
     assert!(rls, "repo_aliases must have row level security enabled");
 
     db.drop_db().await;
@@ -153,14 +164,21 @@ async fn migration_0015_applies_on_top_of_0014_with_existing_rows() {
     insert_session(&db.pool, user, "tokenmoth", 100).await;
     insert_session(&db.pool, user, "token-moth", 50).await;
 
-    MIGRATOR.run(&db.pool).await.expect("0015+ apply on top of 0014");
+    MIGRATOR
+        .run(&db.pool)
+        .await
+        .expect("0015+ apply on top of 0014");
 
     // Expand-only: raw rows untouched, alias table starts empty.
-    let repos: Vec<String> =
-        sqlx::query_scalar("select repo from token_logs order by repo").fetch_all(&db.pool).await.unwrap();
+    let repos: Vec<String> = sqlx::query_scalar("select repo from token_logs order by repo")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
     assert_eq!(repos, ["token-moth", "tokenmoth"]);
-    let aliases: i64 =
-        sqlx::query_scalar("select count(*) from repo_aliases").fetch_one(&db.pool).await.unwrap();
+    let aliases: i64 = sqlx::query_scalar("select count(*) from repo_aliases")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     assert_eq!(aliases, 0);
 
     db.drop_db().await;
@@ -168,7 +186,9 @@ async fn migration_0015_applies_on_top_of_0014_with_existing_rows() {
 
 #[tokio::test]
 async fn repo_aliases_one_group_per_repo_and_cascades_on_user_delete() {
-    let Some(db) = migrated_db().await else { return };
+    let Some(db) = migrated_db().await else {
+        return;
+    };
     let user = insert_user(&db.pool, "alias@test.local").await;
 
     sqlx::query("insert into repo_aliases (user_id, repo, group_name) values ($1, 'token-moth', 'tokenmoth')")
@@ -186,9 +206,15 @@ async fn repo_aliases_one_group_per_repo_and_cascades_on_user_delete() {
     assert!(dup.is_err(), "a repo maps to at most one group");
 
     // Account deletion removes the user's aliases with them.
-    sqlx::query("delete from users where id = $1").bind(user).execute(&db.pool).await.unwrap();
-    let left: i64 =
-        sqlx::query_scalar("select count(*) from repo_aliases").fetch_one(&db.pool).await.unwrap();
+    sqlx::query("delete from users where id = $1")
+        .bind(user)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("select count(*) from repo_aliases")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     assert_eq!(left, 0);
 
     db.drop_db().await;
