@@ -150,7 +150,7 @@ cd frontend && node ../scripts/check_web_release.mjs                # env names 
 cd frontend && node ../scripts/check_web_layers.mjs origin/main     # client/server boundary (known findings, see above)
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)
 bash <skills>/sync.sh --check --stack web .       # scripts still match the skills repo
-<skills>/upgrade-app.sh .                         # needs --stack web support, see the upgrade PR
+<skills>/upgrade-app.sh .                         # detects no stack here (no root package.json): pass --stack web to its sync.sh call
 ```
 
 ## Secrets

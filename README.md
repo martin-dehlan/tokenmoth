@@ -204,6 +204,7 @@ See the GitHub issues & milestones for the roadmap — contributions welcome.
 
 ```bash
 brew install gitleaks            # one-time
+git config --unset core.hooksPath     # only if you set it for the old .githooks/ folder
 bash scripts/install-git-hooks.sh     # once per clone: install the pre-commit hook
 ```
 

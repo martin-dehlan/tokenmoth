@@ -27,4 +27,6 @@ jobs:
         env:
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
-        run: bash scripts/check_skill_candidate.sh origin/${{ github.base_ref }}
+        # From frontend/: the script's UI pathspecs (app/, components/) are relative.
+        working-directory: frontend
+        run: bash ../scripts/check_skill_candidate.sh origin/${{ github.base_ref }}

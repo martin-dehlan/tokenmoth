@@ -83,7 +83,5 @@ jobs:
       - name: release gates
         working-directory: frontend
         run: node ../scripts/check_web_release.mjs
-      - name: scripts match the skills repo
-        run: |
-          git clone --depth 1 https://github.com/martin-dehlan/skills "$RUNNER_TEMP/skills"
-          bash "$RUNNER_TEMP/skills/sync.sh" --check --stack web .
+      # The drift check (sync.sh --check) runs locally only: the skills repo is private, so
+      # this public repo's GITHUB_TOKEN cannot clone it (CLAUDE.md, Commands).
