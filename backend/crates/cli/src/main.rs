@@ -104,7 +104,7 @@ enum Cmd {
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
     },
-    /// Merge split-detected repos into one display group, or split them back (#224).
+    /// Merge split-detected repos into one display group, or split them back.
     /// A repo is identified by its git basename, so the same project under different
     /// directory names (e.g. `tokenmoth` and `token-moth`) shows as separate rows.
     /// Grouping is server-side: it folds existing history and applies on every machine.
@@ -118,8 +118,10 @@ enum Cmd {
 enum GroupCmd {
     /// List your repo groups and their members.
     List {
+        /// API key (default: $TOKENMOTH_API_KEY, then ~/.tokenmoth/credentials).
         #[arg(long)]
         key: Option<String>,
+        /// API base URL, e.g. http://localhost:8080 for a local stack.
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
     },
@@ -132,8 +134,10 @@ enum GroupCmd {
         /// Canonical display name the repos are merged under.
         #[arg(long = "as", value_name = "GROUP")]
         group: String,
+        /// API key (default: $TOKENMOTH_API_KEY, then ~/.tokenmoth/credentials).
         #[arg(long)]
         key: Option<String>,
+        /// API base URL, e.g. http://localhost:8080 for a local stack.
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
     },
@@ -144,8 +148,10 @@ enum GroupCmd {
         /// Remove only this one repo from the group instead of the whole group.
         #[arg(long)]
         member: Option<String>,
+        /// API key (default: $TOKENMOTH_API_KEY, then ~/.tokenmoth/credentials).
         #[arg(long)]
         key: Option<String>,
+        /// API base URL, e.g. http://localhost:8080 for a local stack.
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
     },
@@ -598,7 +604,10 @@ fn cmd_group(action: &GroupCmd) -> anyhow::Result<()> {
                 .json(&body)
                 .send()?;
             check(res)?;
-            println!("merged {} repo(s) into `{}`", repos.len(), group);
+            // The server skips a repo named like the group (it folds in anyway).
+            let members: Vec<&str> =
+                repos.iter().map(|r| r.trim()).filter(|r| *r != group.trim()).collect();
+            println!("merged into `{}`: {}", group.trim(), members.join(", "));
             Ok(())
         }
         GroupCmd::Rm { group, member, key, api_url } => {
@@ -1630,6 +1639,83 @@ fn resolve_repo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- `tokenmoth group` (#228) ----
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("tokenmoth").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn group_add_parses_repos_group_and_api_url() {
+        let cli = parse(&[
+            "group", "add", "token-moth", "tokenmoth", "--as", "tokenmoth",
+            "--api-url", "http://localhost:8080",
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Group { action: GroupCmd::Add { repos, group, key, api_url } } => {
+                assert_eq!(repos, ["token-moth", "tokenmoth"]);
+                assert_eq!(group, "tokenmoth");
+                assert_eq!(key, None);
+                assert_eq!(api_url, "http://localhost:8080");
+            }
+            _ => panic!("expected group add"),
+        }
+    }
+
+    #[test]
+    fn group_add_requires_repos_and_as() {
+        assert!(parse(&["group", "add", "--as", "g"]).is_err());
+        assert!(parse(&["group", "add", "a", "b"]).is_err());
+    }
+
+    #[test]
+    fn group_list_and_rm_parse_with_defaults() {
+        match parse(&["group", "list"]).unwrap().cmd {
+            Cmd::Group { action: GroupCmd::List { key, api_url } } => {
+                assert_eq!(key, None);
+                assert_eq!(api_url, DEFAULT_API);
+            }
+            _ => panic!("expected group list"),
+        }
+        match parse(&["group", "rm", "moth", "--member", "TokenMoth", "--key", "tm_x"]).unwrap().cmd {
+            Cmd::Group { action: GroupCmd::Rm { group, member, key, .. } } => {
+                assert_eq!(group, "moth");
+                assert_eq!(member.as_deref(), Some("TokenMoth"));
+                assert_eq!(key.as_deref(), Some("tm_x"));
+            }
+            _ => panic!("expected group rm"),
+        }
+        assert!(parse(&["group", "rm"]).is_err());
+    }
+
+    #[test]
+    fn group_help_documents_each_subcommand() {
+        use clap::CommandFactory;
+        let mut cmd = Cli::command();
+        let group = cmd.find_subcommand_mut("group").unwrap();
+        for sub in ["list", "add", "rm"] {
+            let sc = group.find_subcommand(sub).unwrap_or_else(|| panic!("missing {sub}"));
+            assert!(sc.get_about().is_some(), "`group {sub}` has no help text");
+            for arg in sc.get_arguments().filter(|a| a.get_id() != "help") {
+                assert!(arg.get_help().is_some(), "`group {sub}` arg {} undocumented", arg.get_id());
+            }
+        }
+    }
+
+    #[test]
+    fn encode_segment_escapes_reserved_chars() {
+        assert_eq!(encode_segment("token-moth_1.x~"), "token-moth_1.x~");
+        assert_eq!(encode_segment("my group/x"), "my%20group%2Fx");
+        assert_eq!(encode_segment("café"), "caf%C3%A9");
+    }
 
     #[test]
     fn backoff_grows_then_caps() {
