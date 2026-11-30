@@ -38,6 +38,13 @@ cd frontend && npm install && npm run dev   # http://localhost:3000
 ## Before opening a pull request
 
 - **Backend:** `cargo fmt`, `cargo clippy --all-targets`, `cargo test`
+  - The Postgres integration tests (`backend/crates/api/src/db_tests.rs`) are
+    skipped unless `TOKENMOTH_TEST_DATABASE_URL` points at a disposable server;
+    each test creates its own database there:
+    ```bash
+    docker run -d --name tm-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:16-alpine
+    TOKENMOTH_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:55432/postgres cargo test
+    ```
 - **Frontend:** `npm run lint` and a successful `npm run build`
 - Keep secrets out of the diff — the `gitleaks` hook/CI will block real ones.
 - Write a clear commit message; we use Conventional-Commit-style prefixes
