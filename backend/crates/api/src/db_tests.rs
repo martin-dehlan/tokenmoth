@@ -509,3 +509,52 @@ async fn groups_are_per_user() {
 
     db.drop_db().await;
 }
+
+#[tokio::test]
+async fn group_named_like_a_repo_in_another_group_does_not_double_count() {
+    // State POST /v1/repo-groups now refuses, but rows written before that
+    // guard may exist: group `moth` holds raw `token-moth`, and a second group
+    // is itself named `token-moth` (holding `TokenMoth`).
+    let Some((db, app, jwt)) = grouped_fixture().await else {
+        return;
+    };
+    let user: uuid::Uuid = sqlx::query_scalar("select user_id from repo_aliases limit 1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("delete from repo_aliases")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    alias(&db.pool, user, "token-moth", "moth").await;
+    alias(&db.pool, user, "TokenMoth", "token-moth").await;
+
+    // /repo/token-moth is the GROUP: only TokenMoth's session, not raw token-moth's
+    // (which already counts under `moth`).
+    let (_, v) = call(
+        &app,
+        "GET",
+        "/v1/sessions?since=all&repo=token-moth",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    assert_eq!(session_repos(&v), ["TokenMoth"]);
+    let (_, v) = call(
+        &app,
+        "GET",
+        "/v1/repos/token-moth/series?since=all",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    let input: i64 = v["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["input_tokens"].as_i64().unwrap())
+        .sum();
+    assert_eq!(input, 1);
+
+    db.drop_db().await;
+}
