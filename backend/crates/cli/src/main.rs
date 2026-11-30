@@ -605,8 +605,12 @@ fn cmd_group(action: &GroupCmd) -> anyhow::Result<()> {
                 .send()?;
             check(res)?;
             // The server skips a repo named like the group (it folds in anyway).
-            let members: Vec<&str> =
-                repos.iter().map(|r| r.trim()).filter(|r| *r != group.trim()).collect();
+            let mut members: Vec<&str> = Vec::new();
+            for r in repos.iter().map(|r| r.trim()) {
+                if !r.is_empty() && r != group.trim() && !members.contains(&r) {
+                    members.push(r);
+                }
+            }
             println!("merged into `{}`: {}", group.trim(), members.join(", "));
             Ok(())
         }
@@ -616,7 +620,7 @@ fn cmd_group(action: &GroupCmd) -> anyhow::Result<()> {
                 .delete(format!(
                     "{}/v1/repo-groups/{}",
                     api_url.trim_end_matches('/'),
-                    encode_segment(group)
+                    encode_segment(group.trim())
                 ))
                 .bearer_auth(&key);
             if let Some(m) = member.as_deref().filter(|m| !m.is_empty()) {
@@ -624,8 +628,8 @@ fn cmd_group(action: &GroupCmd) -> anyhow::Result<()> {
             }
             check(req.send()?)?;
             match member.as_deref().filter(|m| !m.is_empty()) {
-                Some(m) => println!("removed `{m}` from group `{group}`"),
-                None => println!("unmerged group `{group}`"),
+                Some(m) => println!("removed `{m}` from group `{}`", group.trim()),
+                None => println!("unmerged group `{}`", group.trim()),
             }
             Ok(())
         }
