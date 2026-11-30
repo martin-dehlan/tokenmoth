@@ -42,6 +42,10 @@ const config: Config = {
         ],
         mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
       },
+      fontSize: {
+        "2xs": "var(--text-2xs)",
+        ui: "var(--text-ui)",
+      },
       letterSpacing: {
         label: "0.07em",
         hero: "-0.04em",

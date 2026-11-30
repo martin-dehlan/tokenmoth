@@ -224,7 +224,7 @@ function GroupedRow({
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="text-[10px] tracking-label text-faint hover:text-ink transition-colors rounded-btn focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="text-2xs tracking-label text-faint hover:text-ink transition-colors rounded-btn focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
         >
           {open ? "hide" : "show"} {members.length} merged repo{members.length === 1 ? "" : "s"}
         </button>
@@ -234,7 +234,7 @@ function GroupedRow({
               <li key={m}>
                 <Link
                   href={`/repo/${encodeURIComponent(m)}`}
-                  className="font-mono text-[11px] text-muted hover:text-ink border border-hair rounded-btn px-2 py-0.5"
+                  className="font-mono text-ui text-muted hover:text-ink border border-hair rounded-btn px-2 py-0.5"
                 >
                   {m}
                 </Link>

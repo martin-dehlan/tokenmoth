@@ -84,7 +84,7 @@ export function MemberOfGroup({ repo, group }: { repo: string; group: string }) 
   return (
     <div className="rounded-btn border border-line bg-surface px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] text-muted">
+        <span className="text-ui text-muted">
           merged into{" "}
           <Link href={`/repo/${encodeURIComponent(group)}`} className="font-mono text-ink hover:text-accent">
             {group}
@@ -100,7 +100,7 @@ export function MemberOfGroup({ repo, group }: { repo: string; group: string }) 
           {busy || refreshing ? "…" : "remove from group"}
         </button>
       </div>
-      {err && <div className="mt-2 text-[11px] text-warn">{err}</div>}
+      {err && <div className="mt-2 text-ui text-warn">{err}</div>}
     </div>
   );
 }
