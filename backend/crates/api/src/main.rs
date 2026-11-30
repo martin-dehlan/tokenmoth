@@ -790,7 +790,10 @@ struct CreateGroupBody {
 }
 
 /// `POST /v1/repo-groups` — merge `repos` into `group`. Idempotent: re-merging the
-/// same set is a no-op (upsert on the (user_id, repo) primary key).
+/// same set is a no-op (upsert on the (user_id, repo) primary key). A repo that
+/// already sits in another group is MOVED to `group` (a repo has at most one
+/// group): this is how `tokenmoth group add` regroups. The dashboard can't do it
+/// by accident, because a folded repo isn't a pickable row there.
 async fn create_repo_group(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -815,10 +818,8 @@ async fn create_repo_group(
         if r.is_empty() || r == group || repos.contains(&r) {
             continue;
         }
-        // Repo names come from ingest, which only rejects root-like names
-        // (`clean_repo`); apply the same rule so every listed repo is groupable.
-        if is_repo_rootish(&r) {
-            return Err((StatusCode::BAD_REQUEST, format!("repo name `{r}` is not a valid name")));
+        if let Err(msg) = check_name(&r, "repo name", MAX_REPO_NAME_CHARS) {
+            return Err((StatusCode::BAD_REQUEST, msg));
         }
         repos.push(r);
     }
@@ -892,18 +893,32 @@ async fn create_repo_group(
 /// Upper bound on repos merged in one request (a page of the dashboard list).
 const MAX_GROUP_REPOS: usize = 100;
 
-/// Group names are display labels and URL path segments: non-empty,
-/// at most 100 chars, no control chars, and not path-like or a drive/fs root
-/// (same rule as ingested repo names, `is_repo_rootish`).
+/// Group names are display labels and URL path segments.
+const MAX_GROUP_NAME_CHARS: usize = 100;
+/// Member names are git basenames from ingest, which caps nothing itself, so
+/// the cap is the filesystem's own per-name limit (NAME_MAX = 255): every repo
+/// ingest can produce stays groupable, while one request can't store
+/// arbitrarily long strings.
+const MAX_REPO_NAME_CHARS: usize = 255;
+
 fn check_group_name(name: &str, what: &str) -> Result<(), String> {
+    check_name(name, what, MAX_GROUP_NAME_CHARS)
+}
+
+/// Non-empty, at most `max` chars, no control chars, and not path-like or a
+/// drive/fs root (same rule as ingested repo names, `is_repo_rootish`). The
+/// message never echoes the rejected value.
+fn check_name(name: &str, what: &str, max: usize) -> Result<(), String> {
     if name.is_empty() {
         return Err(format!("{what} is required"));
     }
-    if name.chars().count() > 100 {
-        return Err(format!("{what} is too long (max 100 characters)"));
+    if name.chars().count() > max {
+        return Err(format!("{what} is too long (max {max} characters)"));
     }
     if name.chars().any(char::is_control) || is_repo_rootish(name) {
-        return Err(format!("{what} `{name}` is not a valid name"));
+        return Err(format!(
+            "{what} is not valid (no slashes, control characters or drive roots)"
+        ));
     }
     Ok(())
 }

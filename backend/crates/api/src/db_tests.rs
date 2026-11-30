@@ -739,6 +739,8 @@ async fn repo_groups_validate_names_and_block_chains() {
         post("g", &["C:"]),
         post("g\tx", &["a"]),
         post(&"x".repeat(101), &["a"]),
+        post("g", &[&"r".repeat(256)]),
+        post("g", &["x\ny"]),
     ] {
         let (s, _) = call(
             &app,
@@ -750,8 +752,20 @@ async fn repo_groups_validate_names_and_block_chains() {
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
     }
-    // Repo names follow ingest's rule only: a long ingested basename is groupable.
-    let long = "r".repeat(150);
+    // The 400 never echoes the rejected value.
+    let (_, msg) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(post("g", &["sec\u{7}ret"])),
+    )
+    .await;
+    assert!(!msg.to_string().contains("sec"), "{msg}");
+
+    // Repo names are capped at the filesystem's NAME_MAX (255), not the group
+    // limit: every basename ingest can produce stays groupable.
+    let long = "r".repeat(255);
     let (s, _) = call(
         &app,
         "POST",
@@ -834,5 +848,73 @@ async fn repo_groups_validate_names_and_block_chains() {
             vec!["TokenMoth".to_string(), "token-moth".to_string()]
         )]
     );
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn repo_groups_are_isolated_between_users() {
+    // User A: CLI key + web JWT, sessions in tokenmoth / token-moth / TokenMoth.
+    let Some((db, app, key_a, jwt_a)) = crud_fixture().await else {
+        return;
+    };
+    // User B: same raw repo names, own key + JWT.
+    let email_b = format!("{}@test.local", uuid::Uuid::new_v4().simple());
+    let key_b = format!("tm_test_{}", uuid::Uuid::new_v4().simple());
+    bootstrap_key(&db.pool, &key_b, &email_b).await.unwrap();
+    let jwt_b = web_jwt(&email_b);
+    let user_b = user_for(&app, &db.pool, &jwt_b, &email_b).await;
+    insert_session(&db.pool, user_b, "token-moth", 1).await;
+    insert_session(&db.pool, user_b, "moth", 1).await;
+
+    let merge_a =
+        serde_json::json!({ "group": "moth", "repos": ["tokenmoth", "token-moth", "TokenMoth"] });
+    let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&key_a), Some(merge_a)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // B can't see A's groups, by key or JWT.
+    for t in [&key_b, &jwt_b] {
+        let (s, v) = call(&app, "GET", "/v1/repo-groups", Some(t), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(groups(&v).is_empty(), "{v}");
+    }
+    // B can't delete A's group or pull a member out of it: 404, and A's group stays.
+    for uri in [
+        "/v1/repo-groups/moth",
+        "/v1/repo-groups/moth?member=token-moth",
+    ] {
+        let (s, _) = call(&app, "DELETE", uri, Some(&key_b), None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+    }
+    let (_, v) = call(&app, "GET", "/v1/repo-groups", Some(&key_a), None).await;
+    assert_eq!(groups(&v)[0].1.len(), 3);
+
+    // A's group names don't trip B's chain guards: B may use `moth` as a member
+    // and `token-moth` as a group name (both clash only inside A's account).
+    let merge_b = serde_json::json!({ "group": "token-moth", "repos": ["moth"] });
+    let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&jwt_b), Some(merge_b)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Totals never cross: B sees only B's 2 sessions, folded by B's own group;
+    // A still sees A's 3 under `moth`.
+    let (_, rb) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt_b), None).await;
+    assert_eq!(rb["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(repo_row(&rb, "token-moth").unwrap()["sessions"], 2);
+    let (_, sb) = call(
+        &app,
+        "GET",
+        "/v1/sessions?since=all&repo=moth",
+        Some(&jwt_b),
+        None,
+    )
+    .await;
+    assert_eq!(
+        session_repos(&sb),
+        ["moth"],
+        "B's drill-down never returns A's rows"
+    );
+    let (_, ra) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt_a), None).await;
+    assert_eq!(ra["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(repo_row(&ra, "moth").unwrap()["sessions"], 3);
+
     db.drop_db().await;
 }
