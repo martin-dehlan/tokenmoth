@@ -558,3 +558,256 @@ async fn group_named_like_a_repo_in_another_group_does_not_double_count() {
 
     db.drop_db().await;
 }
+
+// ---- #227: /v1/repo-groups CRUD ----------------------------------------------
+
+/// A user reachable by BOTH auth schemes: a CLI api key and a web JWT (the JWT
+/// links to the same user by email). Has sessions in three raw repos.
+async fn crud_fixture() -> Option<(TestDb, Router, String, String)> {
+    let db = migrated_db().await?;
+    let app = app(&db.pool);
+    let email = format!("{}@test.local", uuid::Uuid::new_v4().simple());
+    let key = format!("tm_test_{}", uuid::Uuid::new_v4().simple());
+    bootstrap_key(&db.pool, &key, &email).await.unwrap();
+    let jwt = web_jwt(&email);
+    let user = user_for(&app, &db.pool, &jwt, &email).await;
+    for repo in ["tokenmoth", "token-moth", "TokenMoth"] {
+        insert_session(&db.pool, user, repo, 10).await;
+    }
+    Some((db, app, key, jwt))
+}
+
+fn groups(v: &serde_json::Value) -> Vec<(String, Vec<String>)> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            let members = g["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m.as_str().unwrap().to_string())
+                .collect();
+            (g["group"].as_str().unwrap().to_string(), members)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn repo_groups_round_trip_with_cli_key() {
+    let Some((db, app, key, jwt)) = crud_fixture().await else {
+        return;
+    };
+    let merge = serde_json::json!({ "group": "tokenmoth", "repos": ["token-moth", " TokenMoth ", "tokenmoth"] });
+
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(merge.clone()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, v) = call(&app, "GET", "/v1/repo-groups", Some(&key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    // Trimmed; the self-map (`tokenmoth` → `tokenmoth`) is skipped.
+    assert_eq!(
+        groups(&v),
+        [(
+            "tokenmoth".to_string(),
+            vec!["TokenMoth".to_string(), "token-moth".to_string()]
+        )]
+    );
+
+    // /v1/repos folds them for the web user (same account).
+    let (_, r) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt), None).await;
+    assert_eq!(r["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(repo_row(&r, "tokenmoth").unwrap()["sessions"], 3);
+
+    // Idempotent: re-merging the same set changes nothing.
+    let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&key), Some(merge)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v2) = call(&app, "GET", "/v1/repo-groups", Some(&key), None).await;
+    assert_eq!(v, v2);
+
+    // DELETE restores the split.
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        "/v1/repo-groups/tokenmoth",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = call(&app, "GET", "/v1/repo-groups", Some(&key), None).await;
+    assert!(groups(&v).is_empty());
+    let (_, r) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt), None).await;
+    assert_eq!(r["repos"].as_array().unwrap().len(), 3);
+
+    // Deleting again: nothing there.
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        "/v1/repo-groups/tokenmoth",
+        Some(&key),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn repo_groups_work_with_web_jwt_and_pull_one_member() {
+    let Some((db, app, _key, jwt)) = crud_fixture().await else {
+        return;
+    };
+    let merge =
+        serde_json::json!({ "group": "moth", "repos": ["tokenmoth", "token-moth", "TokenMoth"] });
+    let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&jwt), Some(merge)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Group names are URL-encoded path segments.
+    let (s, _) = call(
+        &app,
+        "DELETE",
+        "/v1/repo-groups/moth?member=TokenMoth",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = call(&app, "GET", "/v1/repo-groups", Some(&jwt), None).await;
+    assert_eq!(
+        groups(&v),
+        [(
+            "moth".to_string(),
+            vec!["token-moth".to_string(), "tokenmoth".to_string()]
+        )]
+    );
+
+    let (_, r) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt), None).await;
+    assert_eq!(repo_row(&r, "moth").unwrap()["sessions"], 2);
+    assert_eq!(repo_row(&r, "TokenMoth").unwrap()["sessions"], 1);
+
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn repo_groups_reject_unauthenticated() {
+    let Some((db, app, _key, _jwt)) = crud_fixture().await else {
+        return;
+    };
+    let body = serde_json::json!({ "group": "g", "repos": ["a"] });
+    for (method, uri, token) in [
+        ("GET", "/v1/repo-groups", None),
+        ("GET", "/v1/repo-groups", Some("tm_not_a_real_key")),
+        ("POST", "/v1/repo-groups", None),
+        ("POST", "/v1/repo-groups", Some("tm_not_a_real_key")),
+        ("DELETE", "/v1/repo-groups/g", None),
+        ("DELETE", "/v1/repo-groups/g", Some("tm_not_a_real_key")),
+    ] {
+        let b = (method == "POST").then(|| body.clone());
+        let (s, _) = call(&app, method, uri, token, b).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {uri} with {token:?}");
+    }
+    let n: i64 = sqlx::query_scalar("select count(*) from repo_aliases")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn repo_groups_validate_names_and_block_chains() {
+    let Some((db, app, key, _jwt)) = crud_fixture().await else {
+        return;
+    };
+    let post = |group: &str, repos: &[&str]| serde_json::json!({ "group": group, "repos": repos });
+
+    for bad in [
+        post("", &["a"]),
+        post("   ", &["a"]),
+        post("g", &[]),
+        post("g", &["  ", "g"]),
+        post("a/b", &["a"]),
+        post("..", &["a"]),
+        post("g", &["C:"]),
+        post("g", &["x\ny"]),
+        post(&"x".repeat(101), &["a"]),
+    ] {
+        let (s, _) = call(
+            &app,
+            "POST",
+            "/v1/repo-groups",
+            Some(&key),
+            Some(bad.clone()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let too_many: Vec<String> = (0..101).map(|i| format!("r{i}")).collect();
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(serde_json::json!({ "group": "g", "repos": too_many })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(post("moth", &["token-moth"])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    // A repo that is already a group name can't join another group.
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(post("other", &["moth"])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    // A group can't be named after a repo that sits in a different group.
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(post("token-moth", &["TokenMoth"])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    // Adding to an existing group under its own name is fine.
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/repo-groups",
+        Some(&key),
+        Some(post("moth", &["TokenMoth"])),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let (_, v) = call(&app, "GET", "/v1/repo-groups", Some(&key), None).await;
+    assert_eq!(
+        groups(&v),
+        [(
+            "moth".to_string(),
+            vec!["TokenMoth".to_string(), "token-moth".to_string()]
+        )]
+    );
+    db.drop_db().await;
+}
