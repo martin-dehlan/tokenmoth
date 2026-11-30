@@ -75,7 +75,7 @@ need a permission rule in this repo's `.claude/settings.json` or the owner in th
 
 ## Invariants
 
-Each of these holds even when no skill is loaded. Versions: Next.js 16, React 18, Tailwind 3,
+Each of these holds even when no skill is loaded. Versions: Next.js 16, React 19, Tailwind 3,
 Rust stable (Cargo workspace in `backend/`).
 
 1. Privacy: only the whitelisted, aggregated summary leaves the user's machine (repo basename, model names, token counts, hook/MCP names). Never transcript content, prompts, code, absolute paths, usernames or env vars. The whitelist test `telemetry_body_only_whitelisted_fields_no_absolute_path` stays green.
