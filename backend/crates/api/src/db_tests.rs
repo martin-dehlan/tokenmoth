@@ -219,3 +219,293 @@ async fn repo_aliases_one_group_per_repo_and_cascades_on_user_delete() {
 
     db.drop_db().await;
 }
+
+// ---- HTTP helpers: drive the real router -----------------------------------
+
+const TEST_JWT_SECRET: &str = "db-tests-jwt-secret";
+
+/// AppState over a test pool. HS256 JWTs are verified with TEST_JWT_SECRET.
+pub(crate) fn app(pool: &PgPool) -> Router {
+    // Every test sets the same value, so parallel tests can't disagree.
+    std::env::set_var("SUPABASE_JWT_SECRET", TEST_JWT_SECRET);
+    router(AppState {
+        db: pool.clone(),
+        rate: Arc::new(RateLimiter::per_minute(10_000.0)),
+        jwks: Arc::new(Vec::new()),
+    })
+}
+
+/// A web-dashboard JWT for a fresh Supabase identity.
+pub(crate) fn web_jwt(email: &str) -> String {
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    let claims = serde_json::json!({
+        "sub": uuid::Uuid::new_v4().to_string(),
+        "email": email,
+        "aud": "authenticated",
+        "exp": 9_999_999_999u64,
+    });
+    encode(
+        &Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()),
+    )
+    .unwrap()
+}
+
+/// Send one request; returns (status, parsed JSON body or Null).
+pub(crate) async fn call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(b.to_string())),
+        None => req.body(axum::body::Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// Resolve the local user id a JWT maps to (created on first authed call).
+async fn user_for(app: &Router, pool: &PgPool, jwt: &str, email: &str) -> uuid::Uuid {
+    let (s, _) = call(app, "GET", "/v1/me", Some(jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    sqlx::query_scalar("select id from users where email = $1")
+        .bind(email)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn alias(pool: &PgPool, user: uuid::Uuid, repo: &str, group: &str) {
+    sqlx::query("insert into repo_aliases (user_id, repo, group_name) values ($1, $2, $3)")
+        .bind(user)
+        .bind(repo)
+        .bind(group)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+fn repo_row<'a>(repos: &'a serde_json::Value, name: &str) -> Option<&'a serde_json::Value> {
+    repos["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["repo"] == name)
+}
+
+fn session_repos(v: &serde_json::Value) -> Vec<String> {
+    let mut out: Vec<String> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["repo"].as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+// ---- #226: groups resolved at query time ------------------------------------
+
+/// Fixture: raw repos `tokenmoth` (2 sessions), `token-moth` (1), `TokenMoth`
+/// (1) and `other` (1). `token-moth` + `TokenMoth` alias into the group
+/// `tokenmoth` (named after its own unaliased member).
+async fn grouped_fixture() -> Option<(TestDb, Router, String)> {
+    let db = migrated_db().await?;
+    let app = app(&db.pool);
+    let email = format!("{}@test.local", uuid::Uuid::new_v4().simple());
+    let jwt = web_jwt(&email);
+    let user = user_for(&app, &db.pool, &jwt, &email).await;
+    insert_session(&db.pool, user, "tokenmoth", 100).await;
+    insert_session(&db.pool, user, "tokenmoth", 100).await;
+    insert_session(&db.pool, user, "token-moth", 10).await;
+    insert_session(&db.pool, user, "TokenMoth", 1).await;
+    insert_session(&db.pool, user, "other", 7).await;
+    alias(&db.pool, user, "token-moth", "tokenmoth").await;
+    alias(&db.pool, user, "TokenMoth", "tokenmoth").await;
+    Some((db, app, jwt))
+}
+
+#[tokio::test]
+async fn list_repos_folds_group_members_into_one_row() {
+    let Some((db, app, jwt)) = grouped_fixture().await else {
+        return;
+    };
+
+    let (s, v) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let names: Vec<&str> = v["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["repo"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "one folded row + the unaliased repo: {names:?}"
+    );
+
+    let g = repo_row(&v, "tokenmoth").unwrap();
+    assert_eq!(g["sessions"], 4);
+    assert_eq!(g["input_tokens"], 211);
+    // Unaliased repos behave exactly as before.
+    let o = repo_row(&v, "other").unwrap();
+    assert_eq!(o["sessions"], 1);
+    assert_eq!(o["input_tokens"], 7);
+    assert!(repo_row(&v, "token-moth").is_none());
+
+    // The dashboard's repo block inherits the same fold.
+    let (s, d) = call(&app, "GET", "/v1/dashboard?since=all", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(repo_row(&d, "tokenmoth").unwrap()["sessions"], 4);
+    assert!(repo_row(&d, "TokenMoth").is_none());
+
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn group_series_and_sessions_return_union_of_members() {
+    let Some((db, app, jwt)) = grouped_fixture().await else {
+        return;
+    };
+
+    let (s, v) = call(
+        &app,
+        "GET",
+        "/v1/repos/tokenmoth/series?since=all",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let sessions: i64 = v["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["sessions"].as_i64().unwrap())
+        .sum();
+    let input: i64 = v["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["input_tokens"].as_i64().unwrap())
+        .sum();
+    assert_eq!((sessions, input), (4, 211));
+
+    let (s, v) = call(
+        &app,
+        "GET",
+        "/v1/sessions?since=all&repo=tokenmoth",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        session_repos(&v),
+        ["TokenMoth", "token-moth", "tokenmoth", "tokenmoth"]
+    );
+
+    // Unaliased repo: unchanged.
+    let (_, v) = call(
+        &app,
+        "GET",
+        "/v1/sessions?since=all&repo=other",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    assert_eq!(session_repos(&v), ["other"]);
+
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn aliased_member_name_still_drills_down_to_its_own_rows() {
+    // Session pages link to /repo/<raw repo>. A raw repo that sits in a group
+    // must still show its own sessions there instead of an empty page.
+    let Some((db, app, jwt)) = grouped_fixture().await else {
+        return;
+    };
+
+    let (_, v) = call(
+        &app,
+        "GET",
+        "/v1/sessions?since=all&repo=token-moth",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    assert_eq!(session_repos(&v), ["token-moth"]);
+
+    let (_, v) = call(
+        &app,
+        "GET",
+        "/v1/repos/token-moth/series?since=all",
+        Some(&jwt),
+        None,
+    )
+    .await;
+    let input: i64 = v["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["input_tokens"].as_i64().unwrap())
+        .sum();
+    assert_eq!(input, 10);
+
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn deleting_aliases_restores_the_split() {
+    let Some((db, app, jwt)) = grouped_fixture().await else {
+        return;
+    };
+    sqlx::query("delete from repo_aliases")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let (_, v) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt), None).await;
+    assert_eq!(v["repos"].as_array().unwrap().len(), 4);
+    assert_eq!(repo_row(&v, "tokenmoth").unwrap()["sessions"], 2);
+    assert_eq!(repo_row(&v, "token-moth").unwrap()["sessions"], 1);
+
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn groups_are_per_user() {
+    let Some((db, app, _jwt)) = grouped_fixture().await else {
+        return;
+    };
+    // A second user with the same raw repo names sees no fold.
+    let email = format!("{}@test.local", uuid::Uuid::new_v4().simple());
+    let jwt2 = web_jwt(&email);
+    let u2 = user_for(&app, &db.pool, &jwt2, &email).await;
+    insert_session(&db.pool, u2, "tokenmoth", 1).await;
+    insert_session(&db.pool, u2, "token-moth", 1).await;
+
+    let (_, v) = call(&app, "GET", "/v1/repos?since=all", Some(&jwt2), None).await;
+    assert_eq!(v["repos"].as_array().unwrap().len(), 2);
+
+    db.drop_db().await;
+}

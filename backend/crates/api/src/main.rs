@@ -697,7 +697,9 @@ async fn repo_series(
         left join repo_aliases a
                on a.user_id = t.user_id and a.repo = t.repo
         where t.user_id = $1
-          and coalesce(a.group_name, t.repo) = $2
+          -- a group name folds its members; a raw repo name (aliased or not)
+          -- drills down to that repo's own rows (session pages link raw names)
+          and (coalesce(a.group_name, t.repo) = $2 or t.repo = $2)
           and ($3::timestamptz is null or t.ended_at >= $3)
         group by day
         order by day asc
@@ -1582,7 +1584,7 @@ async fn list_sessions(
                on a.user_id = t.user_id and a.repo = t.repo
         where t.user_id = $1
           and ($2::timestamptz is null or t.ended_at >= $2)
-          and ($3::text is null or coalesce(a.group_name, t.repo) = $3)
+          and ($3::text is null or coalesce(a.group_name, t.repo) = $3 or t.repo = $3)
         order by t.ended_at desc
         limit 200
         "#,
