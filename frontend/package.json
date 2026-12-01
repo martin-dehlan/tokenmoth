@@ -14,13 +14,13 @@
     "@supabase/supabase-js": "^2.108.0",
     "next": "^16.4.6",
     "posthog-js": "^1.455.4",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^20",
-    "@types/react": "^18",
-    "@types/react-dom": "^18",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
     "autoprefixer": "^10.7.0",
     "playwright": "^1.65.1",
     "postcss": "^8.5.34",

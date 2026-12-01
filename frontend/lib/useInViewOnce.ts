@@ -12,7 +12,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 // user prefers reduced motion, so content is never gated behind an animation.
 export function useInViewOnce<T extends Element = HTMLDivElement>(
   options: IntersectionObserverInit = { rootMargin: "0px 0px -10% 0px", threshold: 0.1 },
-): [RefObject<T>, boolean] {
+): [RefObject<T | null>, boolean] {
   const ref = useRef<T>(null);
   const [inView, setInView] = useState(false);
 
