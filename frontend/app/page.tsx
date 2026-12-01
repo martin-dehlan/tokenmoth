@@ -14,16 +14,17 @@ import { getTimezone } from "@/lib/tz";
 
 export const dynamic = "force-dynamic";
 
-export default async function Dashboard({
-  searchParams,
-}: {
-  searchParams: { since?: string };
-}) {
+export default async function Dashboard(
+  props: {
+    searchParams: Promise<{ since?: string }>;
+  }
+) {
+  const searchParams = await props.searchParams;
   const since = (WINDOWS as readonly string[]).includes(searchParams.since ?? "")
     ? searchParams.since!
     : "30d";
-  const tz = getTimezone();
-  const supabase = createClient();
+  const tz = await getTimezone();
+  const supabase = await createClient();
   const {
     data: { session },
   } = await supabase.auth.getSession();

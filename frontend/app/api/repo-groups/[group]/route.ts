@@ -4,7 +4,8 @@ import { API, relay, token } from "../relay";
 // Proxy → DELETE /v1/repo-groups/:group with the signed-in user's JWT. Unmerges
 // a group (members split back to raw names); `?member=<repo>` pulls one repo out
 // of the group instead (#224).
-export async function DELETE(req: NextRequest, { params }: { params: { group: string } }) {
+export async function DELETE(req: NextRequest, props: { params: Promise<{ group: string }> }) {
+  const params = await props.params;
   const member = req.nextUrl.searchParams.get("member");
   const qs = member ? `?member=${encodeURIComponent(member)}` : "";
   const r = await fetch(

@@ -1,6 +1,6 @@
 // Locale config for the public legal pages. Default is English; German is
 // offered via a /de path prefix. Keep this list small — it drives static
-// generation and the middleware redirect of bare legal paths.
+// generation and the proxy redirect of bare legal paths.
 
 export const locales = ["en", "de"] as const;
 export type Locale = (typeof locales)[number];
@@ -15,7 +15,7 @@ export const localeLabel: Record<Locale, string> = {
   de: "DE",
 };
 
-// Legal routes that exist under every locale (also used by the middleware
+// Legal routes that exist under every locale (also used by the proxy
 // allowlist + bare-path redirect).
 export const legalSlugs = ["impressum", "datenschutz", "agb"] as const;
 

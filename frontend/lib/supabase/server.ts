@@ -1,10 +1,10 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
-// Server-side Supabase client (Next 14: cookies() is sync). RSCs can't set
-// cookies — the try/catch swallows that; the middleware does the refresh.
-export function createClient() {
-  const cookieStore = cookies();
+// Server-side Supabase client (Next 15+: cookies() is async). RSCs can't set
+// cookies — the try/catch swallows that; the proxy does the refresh.
+export async function createClient() {
+  const cookieStore = await cookies();
   return createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,

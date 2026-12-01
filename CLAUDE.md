@@ -28,7 +28,7 @@ This file is always in context, a skill is not. Load the matching skill (Skill t
 
 | You are about to | Load |
 |---|---|
-| change TypeScript in `frontend/app/`, `frontend/lib/`, `frontend/components/` or `frontend/middleware.ts` | `next-feature-stack` |
+| change TypeScript in `frontend/app/`, `frontend/lib/`, `frontend/components/` or `frontend/proxy.ts` | `next-feature-stack` |
 | touch a page, component, `globals.css`, `tailwind.config.ts` or an animation | `lean-web-ui` |
 | write a migration, an RLS policy or an auth setting | `supabase-app-backend` |
 | touch auth, sessions or the Supabase clients | `next-feature-stack` (`references/supabase.md`) |
@@ -75,7 +75,7 @@ need a permission rule in this repo's `.claude/settings.json` or the owner in th
 
 ## Invariants
 
-Each of these holds even when no skill is loaded. Versions: Next.js 14, React 18, Tailwind 3,
+Each of these holds even when no skill is loaded. Versions: Next.js 16, React 18, Tailwind 3,
 Rust stable (Cargo workspace in `backend/`).
 
 1. Privacy: only the whitelisted, aggregated summary leaves the user's machine (repo basename, model names, token counts, hook/MCP names). Never transcript content, prompts, code, absolute paths, usernames or env vars. The whitelist test `telemetry_body_only_whitelisted_fields_no_absolute_path` stays green.
@@ -101,7 +101,7 @@ Rust stable (Cargo workspace in `backend/`).
 - **Supabase:** use the `supabase` CLI with an access token; the Supabase MCP is linked to
   another account.
 - **Auth:** Supabase Auth (Google, GitHub). Public without a session: `/` (landing page),
-  `/data` and the legal pages; `frontend/middleware.ts` sends everything else to `/login`
+  `/data` and the legal pages; `frontend/proxy.ts` sends everything else to `/login`
   and refreshes the session cookies.
 - **Client state:** not used (no TanStack Query or Zustand).
 - **CI:** `.github/workflows/ci.yml` runs on every push to `main` and every PR (public repo, so
@@ -120,7 +120,7 @@ line when it lands; delete the section when empty.
   `check_web_layers.mjs` reports 6 findings and is not in CI.
 - Server-side `getUser()`: Route Handlers and pages call `getSession()` to forward the access
   token; the Rust API verifies the JWT.
-- ESLint config, Prettier and Vitest in `frontend/` (`npm run lint` is `next lint` without a config).
+- ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
 - PostHog person deletion when an account is deleted (`frontend/app/api/account/route.ts`).
 - A component library (`components/ui/`, shadcn).
 

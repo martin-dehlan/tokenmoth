@@ -46,7 +46,7 @@ cd frontend && npm install && npm run dev   # http://localhost:3000
       postgres:16-alpine -c fsync=off -c synchronous_commit=off   # fast throwaway DB
     TOKENMOTH_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:55432/postgres cargo test
     ```
-- **Frontend:** `npm run lint` and a successful `npm run build`
+- **Frontend:** `npx tsc --noEmit`, `npm test` and a successful `npm run build`
 - Keep secrets out of the diff — the `gitleaks` hook/CI will block real ones.
 - Write a clear commit message; we use Conventional-Commit-style prefixes
   (`feat:`, `fix:`, `docs:`, `chore:`…).

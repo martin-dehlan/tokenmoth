@@ -15,7 +15,7 @@ demo/recording branch  ──►  record-demo.mjs  ──►  recordings/demo.we
 ```
 
 1. **Be on the `demo/recording` branch.** It bypasses the auth gate and
-   neutralizes `middleware.ts` so every tour page renders in-code demo
+   neutralizes `proxy.ts` (`middleware.ts` before Next 16) so every tour page renders in-code demo
    fixtures (`frontend/lib/data.ts`) with no backend, DB or Supabase env.
    This branch is throwaway — never merge it.
 2. **Record:** `node scripts/record-demo.mjs`

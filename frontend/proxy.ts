@@ -9,7 +9,7 @@ const PUBLIC_LEGAL = new Set(
 );
 
 // Keep the Supabase session fresh on every request (writes refreshed cookies).
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(

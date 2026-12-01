@@ -12,13 +12,14 @@ import { getTimezone } from "@/lib/tz";
 
 export const dynamic = "force-dynamic";
 
-export default async function RepoDetail({
-  params,
-  searchParams,
-}: {
-  params: { name: string };
-  searchParams: { since?: string; demo?: string };
-}) {
+export default async function RepoDetail(
+  props: {
+    params: Promise<{ name: string }>;
+    searchParams: Promise<{ since?: string; demo?: string }>;
+  }
+) {
+  const searchParams = await props.searchParams;
+  const params = await props.params;
   const name = decodeURIComponent(params.name);
   // Demo-only: ?demo=arrival makes the session list stage one new-row arrival
   // for the product tour. No effect in normal use.
@@ -26,8 +27,8 @@ export default async function RepoDetail({
   const since = (WINDOWS as readonly string[]).includes(searchParams.since ?? "")
     ? searchParams.since!
     : "30d";
-  const tz = getTimezone();
-  const supabase = createClient();
+  const tz = await getTimezone();
+  const supabase = await createClient();
   const {
     data: { session },
   } = await supabase.auth.getSession();

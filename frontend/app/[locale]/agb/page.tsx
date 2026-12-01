@@ -11,7 +11,8 @@ export function generateStaticParams() {
 
 const TITLE: Record<Locale, string> = { en: "Terms of Service", de: "Allgemeine Geschäftsbedingungen" };
 
-export function generateMetadata({ params }: { params: { locale: string } }): Metadata {
+export async function generateMetadata(props: { params: Promise<{ locale: string }> }): Promise<Metadata> {
+  const params = await props.params;
   const l = isLocale(params.locale) ? params.locale : "en";
   return { title: `${TITLE[l]} — TokenMoth`, robots: { index: true, follow: true } };
 }
@@ -151,7 +152,8 @@ function De() {
   );
 }
 
-export default function AGB({ params }: { params: { locale: string } }) {
+export default async function AGB(props: { params: Promise<{ locale: string }> }) {
+  const params = await props.params;
   if (!isLocale(params.locale)) notFound();
   const locale = params.locale;
   return (
