@@ -74,7 +74,7 @@ export default function KeyManager() {
   }
 
   const setupCmd = created
-    ? `${INSTALL_CMD}\ntokenmoth setup --key ${created.key} --api-url ${SETUP_API_URL}`
+    ? `${INSTALL_CMD}\ntokenmoth setup --api-url ${SETUP_API_URL}`
     : "";
 
   // Revoked keys are dead weight that only grows — keep them for the audit trail
@@ -123,7 +123,7 @@ export default function KeyManager() {
             </button>
           </div>
           <div className="text-[10px] uppercase tracking-label text-muted pt-1">
-            install the CLI, then register the hook:
+            install the CLI, then register the hook and paste the key when asked:
           </div>
           <pre className="font-mono text-[11px] text-muted whitespace-pre-wrap break-all bg-surface border border-hair rounded-btn p-2 m-0">
             {`$ ${setupCmd.replace("\n", "\n$ ")}`}
@@ -131,7 +131,7 @@ export default function KeyManager() {
           <div className="text-[10px] uppercase tracking-label text-muted pt-2">
             optional — import this machine&apos;s past sessions:
           </div>
-          <BackfillCommand apiKey={created.key} apiUrl={SETUP_API_URL} method="npm" />
+          <BackfillCommand apiUrl={SETUP_API_URL} method="npm" />
         </div>
       )}
 

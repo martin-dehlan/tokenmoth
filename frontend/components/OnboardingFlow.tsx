@@ -24,6 +24,8 @@ export default function OnboardingFlow() {
   const [key, setKey] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("init");
   const [copied, setCopied] = useState(false);
+  const [keyCopied, setKeyCopied] = useState(false);
+  const [keyCopyFailed, setKeyCopyFailed] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -108,9 +110,9 @@ export default function OnboardingFlow() {
     };
   }, [phase]);
 
-  const cmd = key
-    ? installSequence(method, os, `--key ${key} --api-url ${API_URL}`).join("\n")
-    : "";
+  // The key is not part of the command (#263): setup asks for it and keeps it
+  // in ~/.tokenmoth/credentials, so a copied or shared command never leaks it.
+  const cmd = key ? installSequence(method, os, `--api-url ${API_URL}`).join("\n") : "";
   const note = methodNote(method, os);
 
   async function copy() {
@@ -124,6 +126,18 @@ export default function OnboardingFlow() {
       // Clipboard API unavailable (insecure context / old browser) — tell the
       // user to copy by hand instead of failing silently.
       setCopyFailed(true);
+    }
+  }
+
+  async function copyKey() {
+    if (!key) return;
+    try {
+      await navigator.clipboard.writeText(key);
+      setKeyCopied(true);
+      setKeyCopyFailed(false);
+      setTimeout(() => setKeyCopied(false), 1600);
+    } catch {
+      setKeyCopyFailed(true);
     }
   }
 
@@ -170,7 +184,19 @@ export default function OnboardingFlow() {
               </pre>
               <CopyIconButton onClick={copy} copied={copied} />
             </div>
-            {note && <p className="mt-2 text-[10px] text-faint leading-relaxed">{note}</p>}
+            {note && <p className="mt-2 text-2xs text-faint leading-relaxed">{note}</p>}
+            <div className="mt-3 flex items-center gap-2 flex-wrap">
+              <span className="text-2xs text-muted">paste this key when setup asks for it:</span>
+              <code className="font-mono text-ui text-ink break-all">{key}</code>
+              <button className="btn" onClick={copyKey}>
+                {keyCopied ? "copied ✓" : "copy key"}
+              </button>
+            </div>
+            {keyCopyFailed && (
+              <p className="mt-2 text-2xs text-faint leading-relaxed" role="alert">
+                Couldn&apos;t copy automatically. Select the key above and copy it by hand.
+              </p>
+            )}
             <div className="mt-3 flex items-center gap-4 flex-wrap">
               <button
                 className="inline-flex items-center gap-2 rounded-btn bg-ink px-5 py-2.5 text-[14px] font-medium text-canvas shadow-btn transition-colors hover:opacity-90 active:translate-y-px"
@@ -250,7 +276,7 @@ export default function OnboardingFlow() {
             Already used Claude Code before installing? Pull your existing sessions in with one
             command — your dashboard starts full instead of empty.
           </p>
-          <BackfillCommand apiKey={key} apiUrl={API_URL} method={method} />
+          <BackfillCommand apiUrl={API_URL} method={method} />
         </div>
       )}
     </div>

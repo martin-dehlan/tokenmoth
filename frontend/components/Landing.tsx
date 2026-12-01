@@ -13,8 +13,9 @@ import { readConsent } from "@/lib/consent";
 
 const PH = process.env.NEXT_PUBLIC_POSTHOG_KEY;
 
-// Teaser setup args shown to guests — the real key is filled in on /onboarding.
-const SETUP_TEASER = "--key ••••••••••••••••";
+// Setup args shown to guests. The key is never part of the command: setup asks
+// for it, and /onboarding shows it next to the command (#263).
+const SETUP_TEASER = "";
 
 export default function Landing() {
   const [busy, setBusy] = useState(false);

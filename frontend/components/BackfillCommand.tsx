@@ -9,17 +9,15 @@ import CopyIconButton from "@/components/CopyIconButton";
 // terminal. Backfill is idempotent (the API upserts by session id), so it's
 // always safe to re-run and never double-counts.
 export default function BackfillCommand({
-  apiKey,
   apiUrl,
   method = "npm",
 }: {
-  apiKey: string;
   apiUrl: string;
   method?: Method;
 }) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const cmd = backfillCommand(method, apiKey, apiUrl);
+  const cmd = backfillCommand(method, apiUrl);
 
   async function copy() {
     try {

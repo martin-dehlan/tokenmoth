@@ -133,8 +133,7 @@ export default function DataPage() {
             </p>
             <pre className="mt-3 font-mono text-[12px] leading-[1.7] text-ink whitespace-pre-wrap break-all border border-line rounded-btn bg-canvas px-4 py-3 m-0 shadow-track">
               <span className="block">
-                <span className="text-faint select-none">$ </span>tokenmoth setup --key &lt;key&gt;
-                --api-url http://localhost:8080
+                <span className="text-faint select-none">$ </span>tokenmoth setup --api-url http://localhost:8080
               </span>
             </pre>
             <p className="mt-3 text-[12px] text-faint leading-relaxed">

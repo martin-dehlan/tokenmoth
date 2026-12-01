@@ -42,8 +42,10 @@ struct Cli {
 enum Cmd {
     /// Install the SessionEnd hook into Claude Code settings.
     Setup {
+        /// API key. Leave it out to paste it when asked (keeps it out of shell
+        /// history); falls back to $TOKENMOTH_API_KEY, then the saved key.
         #[arg(long)]
-        key: String,
+        key: Option<String>,
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
         /// Install into ./.claude/settings.json instead of ~/.claude.
@@ -75,8 +77,9 @@ enum Cmd {
     /// plugin overhead breakdown. Idempotent (upserts by session id) and preserves
     /// each session's real end time. Safe to re-run.
     Backfill {
+        /// API key (default: $TOKENMOTH_API_KEY, then ~/.tokenmoth/credentials).
         #[arg(long)]
-        key: String,
+        key: Option<String>,
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
         /// Parse + report what would be sent without POSTing.
@@ -164,7 +167,7 @@ fn main() {
     // install script and must exit non-zero on failure so callers can detect it.
     let hook_invoked = matches!(cli.cmd, Cmd::Report { dry_run: false, .. });
     let r = match &cli.cmd {
-        Cmd::Setup { key, api_url, local } => cmd_setup(key, api_url, *local),
+        Cmd::Setup { key, api_url, local } => cmd_setup(key.as_deref(), api_url, *local),
         Cmd::Uninstall { local } => cmd_uninstall(*local),
         Cmd::Report { key, api_url, detach, dry_run } => {
             if *dry_run {
@@ -174,7 +177,7 @@ fn main() {
             }
         }
         Cmd::Backfill { key, api_url, dry_run, repo, since, yes, full } => {
-            cmd_backfill(key, api_url, *dry_run, repo.as_deref(), since.as_deref(), *yes, *full)
+            cmd_backfill(key.as_deref(), api_url, *dry_run, repo.as_deref(), since.as_deref(), *yes, *full)
         }
         Cmd::Mcp { key, api_url } => cmd_mcp(key, api_url),
         Cmd::Group { action } => cmd_group(action),
@@ -304,7 +307,49 @@ fn pick_key(flag: Option<&str>, env: Option<&str>, file: Option<&str>) -> Option
         .map(str::to_string)
 }
 
-fn cmd_setup(key: &str, api_url: &str, local: bool) -> anyhow::Result<()> {
+/// The key for `setup`: `--key` → `TOKENMOTH_API_KEY` → a key pasted at the
+/// prompt (`typed`) → the key already saved in the credentials file. Pure.
+fn pick_setup_key(
+    flag: Option<&str>,
+    env: Option<&str>,
+    typed: &str,
+    saved: Option<&str>,
+) -> Option<String> {
+    pick_key(flag, env, None)
+        .or_else(|| pick_key(Some(typed), None, None))
+        .or_else(|| pick_key(None, None, saved))
+}
+
+/// Resolve the key for `setup`, asking for it on a terminal so the web
+/// onboarding never has to put the key into a shell command (#263).
+fn setup_key(flag: Option<&str>) -> anyhow::Result<String> {
+    use std::io::IsTerminal;
+    let env = std::env::var("TOKENMOTH_API_KEY").ok();
+    let saved = credentials_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let mut typed = String::new();
+    if pick_key(flag, env.as_deref(), None).is_none() {
+        // Always say what we wait for, so a piped stdin that never closes
+        // does not look like a silent hang.
+        let stdin = std::io::stdin();
+        if saved.is_some() {
+            eprint!("Paste your TokenMoth API key (Enter keeps the saved key): ");
+        } else {
+            eprint!("Paste your TokenMoth API key: ");
+        }
+        std::io::stderr().flush().ok();
+        stdin.lock().read_line(&mut typed)?;
+        if !stdin.is_terminal() {
+            eprintln!();
+        }
+    }
+    pick_setup_key(flag, env.as_deref(), &typed, saved.as_deref()).ok_or_else(|| {
+        anyhow::anyhow!("no API key — run `tokenmoth setup` in a terminal and paste the key from tokenmoth.com/settings")
+    })
+}
+
+fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()> {
+    let key = setup_key(key)?;
+    let key = key.as_str();
     let path = settings_path(local)?;
     let mut root = load_settings(&path)?;
 
@@ -340,16 +385,167 @@ fn cmd_setup(key: &str, api_url: &str, local: bool) -> anyhow::Result<()> {
     if outcome.removed_inline_key {
         println!("⚠ removed an API key stored inline in the old hook command; revoke it in the dashboard if it is no longer used");
     }
+    // Old builds (cargo install, a cached npx copy) can shadow this one (#263):
+    // list every `tokenmoth` on PATH, say which one wins, and how to remove a
+    // stale one. Never silent.
+    let version = env!("CARGO_PKG_VERSION");
     if let Some(exe) = exe.as_deref() {
         let path_var = std::env::var_os("PATH").unwrap_or_default();
-        for other in other_binaries_on_path(exe, &path_var) {
+        for line in path_report(exe, &path_var, version) {
+            println!("{line}");
+        }
+    }
+    if let Some(cache) = npm_cache_dir() {
+        for (dir, old) in stale_npx_copies(&cache, version) {
             println!(
-                "⚠ another tokenmoth is on PATH: {} (typing `tokenmoth` may run a different version than the hooks)",
-                other.display()
+                "⚠ old tokenmoth {old} in the npx cache: `npx tokenmoth` may still run it. Remove it: {} (then re-run setup in any project whose hooks used it)",
+                removal_hint(&dir.join("node_modules/tokenmoth"))
             );
         }
     }
     Ok(())
+}
+
+/// `major.minor.patch` as numbers; None for anything else.
+fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+    let mut it = v.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u64>().ok());
+    let t = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(t)
+}
+
+/// `a` is a valid version strictly older than `b`.
+fn version_older(a: &str, b: &str) -> bool {
+    matches!((parse_version(a), parse_version(b)), (Some(x), Some(y)) if x < y)
+}
+
+/// The version `<bin> --version` prints (`tokenmoth 0.1.6`), or None when it
+/// fails or takes longer than 3 s.
+fn binary_version(bin: &Path) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait().ok()? {
+            Some(_) => break,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let v = out.lines().next()?.split_whitespace().last()?;
+    parse_version(v).map(|_| v.to_string())
+}
+
+/// The exact command that removes the tokenmoth install at `p` (a PATH entry
+/// or its resolved target).
+fn removal_hint(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if s.contains("/.cargo/bin/") {
+        return "cargo uninstall tokenmoth-cli".to_string();
+    }
+    // The npx cache entry: the ancestor whose parent is `_npx`.
+    if let Some(entry) = p.ancestors().find(|a| a.parent().and_then(Path::file_name) == Some("_npx".as_ref())) {
+        return remove_command(entry, true, cfg!(windows));
+    }
+    if s.contains("/node_modules/tokenmoth/") {
+        return "npm uninstall -g tokenmoth".to_string();
+    }
+    remove_command(p, false, cfg!(windows))
+}
+
+/// A shell command that deletes `p`, with the path quoted for the user's
+/// shell: PowerShell on Windows, sh elsewhere.
+fn remove_command(p: &Path, dir: bool, windows: bool) -> String {
+    let s = p.to_string_lossy();
+    if windows {
+        let flags = if dir { " -Recurse -Force" } else { "" };
+        format!("Remove-Item{flags} '{}'", s.replace('\'', "''"))
+    } else {
+        format!("{} {}", if dir { "rm -rf" } else { "rm" }, shell_quote(&s))
+    }
+}
+
+/// The npm cache root: `$npm_config_cache`, else `~/.npm`
+/// (`%LOCALAPPDATA%\npm-cache` on Windows).
+fn npm_cache_dir() -> Option<PathBuf> {
+    if let Some(c) = std::env::var_os("npm_config_cache").filter(|c| !c.is_empty()) {
+        return Some(PathBuf::from(c));
+    }
+    if cfg!(windows) {
+        dirs::data_local_dir().map(|d| d.join("npm-cache"))
+    } else {
+        dirs::home_dir().map(|h| h.join(".npm"))
+    }
+}
+
+/// npx cache entries (`<cache>/_npx/<hash>`) holding a tokenmoth older than
+/// `current`, with that version.
+fn stale_npx_copies(cache: &Path, current: &str) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(cache.join("_npx")) else { return out };
+    for e in entries.flatten() {
+        let pkg = e.path().join("node_modules/tokenmoth/package.json");
+        let Ok(text) = std::fs::read_to_string(&pkg) else { continue };
+        let Some(v) = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|j| j.get("version").and_then(|v| v.as_str()).map(str::to_string))
+        else {
+            continue;
+        };
+        if version_older(&v, current) {
+            out.push((e.path(), v));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// What `setup` prints about the `tokenmoth` executables on PATH: each one
+/// in PATH order with its version, `→` on the one a new shell runs, then a
+/// warning with the removal command when an older or unknown build wins.
+fn path_report(current: &Path, path_var: &std::ffi::OsStr, version: &str) -> Vec<String> {
+    let found = tokenmoth_on_path(current, path_var);
+    if found.is_empty() {
+        return vec!["  no `tokenmoth` on PATH; the hooks use the full path above".to_string()];
+    }
+    let mut lines = vec!["  `tokenmoth` on PATH (first one wins):".to_string()];
+    let mut versions = Vec::new();
+    for (i, (p, is_self)) in found.iter().enumerate() {
+        let v = if *is_self { Some(version.to_string()) } else { binary_version(p) };
+        let mark = if i == 0 { "→" } else { " " };
+        let shown = v.as_deref().unwrap_or("version unknown");
+        let me = if *is_self { " (this one)" } else { "" };
+        lines.push(format!("  {mark} {}  {shown}{me}", p.display()));
+        versions.push(v);
+    }
+    let (winner, winner_is_self) = &found[0];
+    if !winner_is_self {
+        let canon = std::fs::canonicalize(winner).unwrap_or_else(|_| winner.clone());
+        let fix = removal_hint(&canon);
+        match versions[0].as_deref() {
+            Some(v) if version_older(v, version) => lines.push(format!(
+                "⚠ {} ({v}) shadows this tokenmoth ({version}): typing `tokenmoth` runs the old one. Remove it: {fix}",
+                winner.display()
+            )),
+            Some(_) => {}
+            None => lines.push(format!(
+                "⚠ {} runs when you type `tokenmoth` and its version is unknown. If it is an old build, remove it: {fix}",
+                winner.display()
+            )),
+        }
+    }
+    lines
 }
 
 /// What `setup` changed in the settings JSON (pure, unit-tested).
@@ -437,7 +633,16 @@ fn key_hint(key: &str) -> String {
 
 /// Other `tokenmoth` executables on `path_var` that are not `current` (after
 /// resolving symlinks), in PATH order and deduplicated.
+#[cfg(test)]
 fn other_binaries_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<PathBuf> {
+    tokenmoth_on_path(current, path_var).into_iter().filter(|(_, me)| !me).map(|(p, _)| p).collect()
+}
+
+/// Every `tokenmoth` executable on `path_var` (like `which -a`), in PATH order
+/// and deduplicated after resolving symlinks, each flagged when it runs
+/// `current`: the binary itself, a link to it, or the npm launcher whose
+/// vendored binary it is.
+fn tokenmoth_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<(PathBuf, bool)> {
     let name = if cfg!(windows) { "tokenmoth.exe" } else { "tokenmoth" };
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let me = canon(current);
@@ -456,11 +661,12 @@ fn other_binaries_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<Pat
             && c.parent()
                 .and_then(Path::parent)
                 .is_some_and(|pkg| canon(&pkg.join("vendor").join(name)) == me);
-        if c == me || npm_launcher || seen.contains(&c) {
+        if seen.contains(&c) {
             continue;
         }
+        let is_self = c == me || npm_launcher;
         seen.push(c);
-        out.push(cand);
+        out.push((cand, is_self));
     }
     out
 }
@@ -810,7 +1016,7 @@ fn encode_segment(s: &str) -> String {
 /// id — and each session keeps its real end time (sent as `ended_at`), so the
 /// timeline is preserved. Per-file failures are counted, never fatal.
 fn cmd_backfill(
-    key: &str,
+    key: Option<&str>,
     api_url: &str,
     dry_run: bool,
     repo_filter: Option<&str>,
@@ -818,6 +1024,14 @@ fn cmd_backfill(
     yes: bool,
     full: bool,
 ) -> anyhow::Result<()> {
+    // The key setup saved is enough; `--key` stays for scripts (#263).
+    let key = match resolve_key(key) {
+        Some(k) => k,
+        None if dry_run => String::new(),
+        None => anyhow::bail!(
+            "no API key — run `tokenmoth setup` first, set TOKENMOTH_API_KEY, or pass --key"
+        ),
+    };
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
     let base = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -938,7 +1152,7 @@ fn cmd_backfill(
         .build()?;
     let (mut sent, mut failed) = (0u32, 0u32);
     for (i, s) in sessions.iter().enumerate() {
-        if post_with_retry(&client, api_url, key, &s.body) {
+        if post_with_retry(&client, api_url, &key, &s.body) {
             sent += 1;
         } else {
             failed += 1;
@@ -1779,6 +1993,144 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("tokenmoth").chain(args.iter().copied()))
+    }
+
+    // ---- stale binaries on PATH (#263) ----
+
+    #[cfg(unix)]
+    fn fake_binary(dir: &Path, version: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let bin = dir.join("tokenmoth");
+        std::fs::write(&bin, format!("#!/bin/sh\necho 'tokenmoth {version}'\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_warns_when_an_older_binary_shadows_this_one_and_names_the_fix() {
+        let base = std::env::temp_dir().join(format!("tm_shadow_{}", std::process::id()));
+        let old = fake_binary(&base.join("home/.cargo/bin"), "0.1.1");
+        let me = fake_binary(&base.join("home/.local/bin"), "0.1.7");
+        let path = std::env::join_paths([old.parent().unwrap(), me.parent().unwrap()]).unwrap();
+        let out = path_report(&me, &path, "0.1.7").join("\n");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(out.contains(&format!("→ {}  0.1.1", old.display())), "{out}");
+        assert!(out.contains(&format!("{}  0.1.7 (this one)", me.display())), "{out}");
+        assert!(out.contains("⚠"), "{out}");
+        assert!(out.contains("cargo uninstall tokenmoth-cli"), "{out}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_is_quiet_when_this_binary_wins_on_path() {
+        let base = std::env::temp_dir().join(format!("tm_wins_{}", std::process::id()));
+        let me = fake_binary(&base.join("a"), "0.1.7");
+        let older = fake_binary(&base.join("home/.cargo/bin"), "0.1.1");
+        let path = std::env::join_paths([me.parent().unwrap(), older.parent().unwrap()]).unwrap();
+        let out = path_report(&me, &path, "0.1.7").join("\n");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(out.contains(&format!("→ {}  0.1.7 (this one)", me.display())), "{out}");
+        assert!(!out.contains("shadows"), "{out}");
+    }
+
+    #[test]
+    fn removal_hint_names_the_right_uninstall_per_install_kind() {
+        assert_eq!(removal_hint(Path::new("/home/u/.cargo/bin/tokenmoth")), "cargo uninstall tokenmoth-cli");
+        assert_eq!(
+            removal_hint(Path::new("/home/u/.npm/_npx/0a1b2c/node_modules/tokenmoth/bin/cli.js")),
+            "rm -rf /home/u/.npm/_npx/0a1b2c"
+        );
+        assert_eq!(
+            removal_hint(Path::new("/usr/local/lib/node_modules/tokenmoth/bin/cli.js")),
+            "npm uninstall -g tokenmoth"
+        );
+        assert_eq!(removal_hint(Path::new("/home/u/.local/bin/tokenmoth")), "rm /home/u/.local/bin/tokenmoth");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_hint_quotes_paths_with_spaces() {
+        assert_eq!(
+            removal_hint(Path::new("/Volumes/My SSD/.npm/_npx/0a1b/node_modules/tokenmoth")),
+            "rm -rf '/Volumes/My SSD/.npm/_npx/0a1b'"
+        );
+        assert_eq!(removal_hint(Path::new("/Users/a b/bin/tokenmoth")), "rm '/Users/a b/bin/tokenmoth'");
+    }
+
+    #[test]
+    fn remove_command_uses_powershell_quoting_on_windows() {
+        let p = Path::new(r"C:\Users\o'b\AppData\Local\npm-cache\_npx\0a1b");
+        assert_eq!(
+            remove_command(p, true, true),
+            r"Remove-Item -Recurse -Force 'C:\Users\o''b\AppData\Local\npm-cache\_npx\0a1b'"
+        );
+        assert_eq!(remove_command(Path::new("/x/it's"), false, false), r"rm '/x/it'\''s'");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_warns_when_the_winning_binary_has_no_readable_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("tm_unknown_{}", std::process::id()));
+        let odd = base.join("odd");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("tokenmoth"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(odd.join("tokenmoth"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let newer = fake_binary(&base.join("newer"), "0.9.0");
+        let me = fake_binary(&base.join("me"), "0.1.7");
+        let p1 = std::env::join_paths([&odd, &me.parent().unwrap().to_path_buf()]).unwrap();
+        let out = path_report(&me, &p1, "0.1.7").join("\n");
+        let p2 = std::env::join_paths([newer.parent().unwrap(), me.parent().unwrap()]).unwrap();
+        let quiet = path_report(&me, &p2, "0.1.7").join("\n");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(out.contains("version unknown") && out.contains("⚠"), "{out}");
+        assert!(!quiet.contains("⚠"), "a newer winner is not stale: {quiet}");
+    }
+
+    #[test]
+    fn stale_npx_copies_lists_only_older_versions() {
+        let base = std::env::temp_dir().join(format!("tm_npx_{}", std::process::id()));
+        for (hash, v) in [("aaa", "0.1.1"), ("bbb", "0.1.7"), ("ccc", "0.2.0")] {
+            let pkg = base.join("_npx").join(hash).join("node_modules/tokenmoth");
+            std::fs::create_dir_all(&pkg).unwrap();
+            std::fs::write(pkg.join("package.json"), format!(r#"{{"name":"tokenmoth","version":"{v}"}}"#)).unwrap();
+        }
+        std::fs::create_dir_all(base.join("_npx/ddd/node_modules")).unwrap(); // other package
+        let stale = stale_npx_copies(&base, "0.1.7");
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(stale, vec![(base.join("_npx/aaa"), "0.1.1".to_string())]);
+    }
+
+    #[test]
+    fn version_older_compares_numerically() {
+        assert!(version_older("0.1.9", "0.1.10"));
+        assert!(version_older("0.1.1", "0.2.0"));
+        assert!(!version_older("0.1.7", "0.1.7"));
+        assert!(!version_older("1.0.0", "0.9.9"));
+        assert!(!version_older("garbage", "0.1.7"));
+    }
+
+    #[test]
+    fn setup_and_backfill_need_no_key_in_argv() {
+        match parse(&["setup", "--api-url", "u"]).unwrap().cmd {
+            Cmd::Setup { key, .. } => assert_eq!(key, None),
+            _ => panic!("expected setup"),
+        }
+        match parse(&["backfill"]).unwrap().cmd {
+            Cmd::Backfill { key, .. } => assert_eq!(key, None),
+            _ => panic!("expected backfill"),
+        }
+    }
+
+    #[test]
+    fn setup_key_comes_from_flag_env_prompt_then_saved_file() {
+        assert_eq!(pick_setup_key(Some("tm_flag"), Some("tm_env"), "tm_typed", None).as_deref(), Some("tm_flag"));
+        assert_eq!(pick_setup_key(None, Some("tm_env"), "tm_typed", None).as_deref(), Some("tm_env"));
+        assert_eq!(pick_setup_key(None, None, " tm_typed \n", Some("tm_saved\n")).as_deref(), Some("tm_typed"));
+        assert_eq!(pick_setup_key(None, None, "\n", Some("tm_saved\n")).as_deref(), Some("tm_saved"));
+        assert_eq!(pick_setup_key(None, None, "", None), None);
     }
 
     #[test]
