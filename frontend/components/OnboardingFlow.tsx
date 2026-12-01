@@ -25,6 +25,7 @@ export default function OnboardingFlow() {
   const [phase, setPhase] = useState<Phase>("init");
   const [copied, setCopied] = useState(false);
   const [keyCopied, setKeyCopied] = useState(false);
+  const [keyCopyFailed, setKeyCopyFailed] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -135,7 +136,7 @@ export default function OnboardingFlow() {
       setKeyCopied(true);
       setTimeout(() => setKeyCopied(false), 1600);
     } catch {
-      setCopyFailed(true);
+      setKeyCopyFailed(true);
     }
   }
 
@@ -182,7 +183,7 @@ export default function OnboardingFlow() {
               </pre>
               <CopyIconButton onClick={copy} copied={copied} />
             </div>
-            {note && <p className="mt-2 text-[10px] text-faint leading-relaxed">{note}</p>}
+            {note && <p className="mt-2 text-2xs text-faint leading-relaxed">{note}</p>}
             <div className="mt-3 flex items-center gap-2 flex-wrap">
               <span className="text-2xs text-muted">paste this key when setup asks for it:</span>
               <code className="font-mono text-ui text-ink break-all">{key}</code>
@@ -190,6 +191,11 @@ export default function OnboardingFlow() {
                 {keyCopied ? "copied ✓" : "copy key"}
               </button>
             </div>
+            {keyCopyFailed && (
+              <p className="mt-2 text-2xs text-faint leading-relaxed" role="alert">
+                Couldn&apos;t copy automatically. Select the key above and copy it by hand.
+              </p>
+            )}
             <div className="mt-3 flex items-center gap-4 flex-wrap">
               <button
                 className="inline-flex items-center gap-2 rounded-btn bg-ink px-5 py-2.5 text-[14px] font-medium text-canvas shadow-btn transition-colors hover:opacity-90 active:translate-y-px"

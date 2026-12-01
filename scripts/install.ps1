@@ -71,10 +71,15 @@ for ($i = 0; $i -lt $found.Count; $i++) {
   $mark = if ($i -eq 0) { '->' } else { '  ' }
   Write-Host "  $mark $($found[$i])  $ver"
 }
-if ($found.Count -gt 0 -and $found[0] -ne $installed) {
+if ($found.Count -eq 0) { Write-Host "    none yet (open a new terminal so PATH includes $BinDir)" }
+$resolve = { param($p) try { (Resolve-Path -LiteralPath $p).ProviderPath } catch { $p } }
+$newVer = try { ((& $installed --version 2>$null) -split '\s+')[-1] } catch { $null }
+$firstVer = if ($found.Count -gt 0) { try { ((& $found[0] --version 2>$null) -split '\s+')[-1] } catch { $null } }
+$older = (-not $firstVer) -or ((($firstVer -as [version]) -and ($newVer -as [version])) -and ([version]$firstVer -lt [version]$newVer))
+if ($found.Count -gt 0 -and (& $resolve $found[0]) -ne (& $resolve $installed) -and $older) {
   $first = $found[0]
   $fix = if ($first -like '*\.cargo\bin\*') { 'cargo uninstall tokenmoth-cli' }
-    elseif ($first -like '*\npm\*') { 'npm uninstall -g tokenmoth' }
+    elseif ($first -like '*\npm\tokenmoth*' -or $first -like '*\node_modules\tokenmoth\*') { 'npm uninstall -g tokenmoth' }
     else { "Remove-Item '$first'" }
   Write-Host "! $first runs when you type ``tokenmoth``, not the one just installed."
   Write-Host "  remove it:  $fix"

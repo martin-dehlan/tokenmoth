@@ -328,16 +328,19 @@ fn setup_key(flag: Option<&str>) -> anyhow::Result<String> {
     let saved = credentials_path().and_then(|p| std::fs::read_to_string(p).ok());
     let mut typed = String::new();
     if pick_key(flag, env.as_deref(), None).is_none() {
+        // Always say what we wait for, so a piped stdin that never closes
+        // does not look like a silent hang.
         let stdin = std::io::stdin();
-        if stdin.is_terminal() {
-            if saved.is_some() {
-                eprint!("Paste your TokenMoth API key (Enter keeps the saved key): ");
-            } else {
-                eprint!("Paste your TokenMoth API key: ");
-            }
-            std::io::stderr().flush().ok();
+        if saved.is_some() {
+            eprint!("Paste your TokenMoth API key (Enter keeps the saved key): ");
+        } else {
+            eprint!("Paste your TokenMoth API key: ");
         }
+        std::io::stderr().flush().ok();
         stdin.lock().read_line(&mut typed)?;
+        if !stdin.is_terminal() {
+            eprintln!();
+        }
     }
     pick_setup_key(flag, env.as_deref(), &typed, saved.as_deref()).ok_or_else(|| {
         anyhow::anyhow!("no API key — run `tokenmoth setup` in a terminal and paste the key from tokenmoth.com/settings")
@@ -395,7 +398,7 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
     if let Some(cache) = npm_cache_dir() {
         for (dir, old) in stale_npx_copies(&cache, version) {
             println!(
-                "⚠ old tokenmoth {old} in the npx cache: `npx tokenmoth` may still run it. Remove it: {}",
+                "⚠ old tokenmoth {old} in the npx cache: `npx tokenmoth` may still run it. Remove it: {} (then re-run setup in any project whose hooks used it)",
                 removal_hint(&dir.join("node_modules/tokenmoth"))
             );
         }
@@ -451,19 +454,25 @@ fn removal_hint(p: &Path) -> String {
     if s.contains("/.cargo/bin/") {
         return "cargo uninstall tokenmoth-cli".to_string();
     }
-    if let Some(i) = s.find("/_npx/") {
-        // The npx cache entry: <cache>/_npx/<hash>
-        let rest = &s[i + "/_npx/".len()..];
-        let hash = rest.split('/').next().unwrap_or(rest);
-        return format!("rm -rf {}/_npx/{hash}", &s[..i]);
+    // The npx cache entry: the ancestor whose parent is `_npx`.
+    if let Some(entry) = p.ancestors().find(|a| a.parent().and_then(Path::file_name) == Some("_npx".as_ref())) {
+        return remove_command(entry, true);
     }
     if s.contains("/node_modules/tokenmoth/") {
         return "npm uninstall -g tokenmoth".to_string();
     }
+    remove_command(p, false)
+}
+
+/// A shell command that deletes `p`, with the path quoted for the user's
+/// shell: PowerShell on Windows, sh elsewhere.
+fn remove_command(p: &Path, dir: bool) -> String {
+    let s = p.to_string_lossy();
     if cfg!(windows) {
-        format!("Remove-Item '{}'", p.display())
+        let flags = if dir { " -Recurse -Force" } else { "" };
+        format!("Remove-Item{flags} '{}'", s.replace('\'', "''"))
     } else {
-        format!("rm {}", p.display())
+        format!("{} {}", if dir { "rm -rf" } else { "rm" }, shell_quote(&s))
     }
 }
 
@@ -2038,6 +2047,45 @@ mod tests {
             "npm uninstall -g tokenmoth"
         );
         assert_eq!(removal_hint(Path::new("/home/u/.local/bin/tokenmoth")), "rm /home/u/.local/bin/tokenmoth");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_hint_quotes_paths_with_spaces() {
+        assert_eq!(
+            removal_hint(Path::new("/Volumes/My SSD/.npm/_npx/0a1b/node_modules/tokenmoth")),
+            "rm -rf '/Volumes/My SSD/.npm/_npx/0a1b'"
+        );
+        assert_eq!(removal_hint(Path::new("/Users/a b/bin/tokenmoth")), "rm '/Users/a b/bin/tokenmoth'");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removal_hint_uses_powershell_on_windows() {
+        assert_eq!(
+            removal_hint(Path::new(r"C:\Users\u\AppData\Local\npm-cache\_npx\0a1b\node_modules\tokenmoth")),
+            r"Remove-Item -Recurse -Force 'C:\Users\u\AppData\Local\npm-cache\_npx\0a1b'"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_warns_when_the_winning_binary_has_no_readable_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("tm_unknown_{}", std::process::id()));
+        let odd = base.join("odd");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("tokenmoth"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(odd.join("tokenmoth"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let newer = fake_binary(&base.join("newer"), "0.9.0");
+        let me = fake_binary(&base.join("me"), "0.1.7");
+        let p1 = std::env::join_paths([&odd, &me.parent().unwrap().to_path_buf()]).unwrap();
+        let out = path_report(&me, &p1, "0.1.7").join("\n");
+        let p2 = std::env::join_paths([newer.parent().unwrap(), me.parent().unwrap()]).unwrap();
+        let quiet = path_report(&me, &p2, "0.1.7").join("\n");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(out.contains("version unknown") && out.contains("⚠"), "{out}");
+        assert!(!quiet.contains("⚠"), "a newer winner is not stale: {quiet}");
     }
 
     #[test]
