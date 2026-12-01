@@ -344,7 +344,7 @@ fn cmd_setup(key: &str, api_url: &str, local: bool) -> anyhow::Result<()> {
         let path_var = std::env::var_os("PATH").unwrap_or_default();
         for other in other_binaries_on_path(exe, &path_var) {
             println!(
-                "⚠ another tokenmoth binary is on PATH: {} (remove it so `tokenmoth` matches the hooks)",
+                "⚠ another tokenmoth is on PATH: {} (typing `tokenmoth` may run a different version than the hooks)",
                 other.display()
             );
         }
@@ -376,7 +376,11 @@ fn apply_setup(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<Set
         }
     }
     let removed_inline_key =
-        old_commands.iter().any(|c| c.split_whitespace().any(|w| w == "--key" || w.starts_with("--key=")));
+        old_commands.iter().any(|c| {
+            c.split_whitespace().map(|w| w.trim_matches(|q| q == '\'' || q == '"')).any(|w| {
+                w == "--key" || w.starts_with("--key=")
+            })
+        });
 
     let before = root.clone();
     uninstall_hook(root);
@@ -406,7 +410,13 @@ fn tokenmoth_hook_commands(root: &Value) -> Vec<String> {
 /// unquoted. Only that word, so an `env KEY=… tokenmoth report` prefix written
 /// by hand never ends up in setup's output.
 fn hook_binary(command: &str) -> Option<String> {
-    let prefix = command[..command.find(" report")?].trim();
+    // The ` report` that follows the tokenmoth binary, not one inside a path
+    // such as `'/Users/x/My report/tokenmoth' report`.
+    let idx = command.match_indices(" report").map(|(i, _)| i).find(|&i| {
+        let before = command[..i].trim_end_matches(['\'', '"']);
+        before.ends_with("tokenmoth") || before.ends_with("tokenmoth.exe")
+    })?;
+    let prefix = command[..idx].trim();
     let bin = match prefix.chars().last()? {
         q @ ('\'' | '"') => {
             let inner = &prefix[..prefix.len() - 1];
@@ -439,10 +449,13 @@ fn other_binaries_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<Pat
             continue;
         }
         let c = canon(&cand);
-        // npm puts its launcher on PATH as `tokenmoth` (a link to bin/cli.js),
-        // and that launcher runs the vendored binary, so it is not a second
-        // install.
-        let npm_launcher = c.extension().is_some_and(|e| e == "js");
+        // npm puts its launcher on PATH as `tokenmoth` (a link to bin/cli.js).
+        // It is not a second install when it runs the vendored binary that is
+        // running now; a launcher of another npm install still counts.
+        let npm_launcher = c.extension().is_some_and(|e| e == "js")
+            && c.parent()
+                .and_then(Path::parent)
+                .is_some_and(|pkg| canon(&pkg.join("vendor").join(name)) == me);
         if c == me || npm_launcher || seen.contains(&c) {
             continue;
         }
@@ -2297,6 +2310,10 @@ mod tests {
             Some("/Applications/My Tools/tokenmoth")
         );
         assert_eq!(hook_binary("echo keep"), None);
+        assert_eq!(
+            hook_binary("'/Users/x/My report/tokenmoth' report --detach").as_deref(),
+            Some("/Users/x/My report/tokenmoth")
+        );
     }
 
     #[test]
@@ -2343,7 +2360,7 @@ mod tests {
         assert_eq!(hook_binary(cmd).as_deref(), Some("tokenmoth"));
         assert_eq!(hook_binary("TOKENMOTH_API_KEY=tm_secret_value report"), None);
         let mut root = json!({ "hooks": { "Stop": [ { "hooks": [ { "type": "command",
-            "command": "/b/tokenmoth report --key=tm_inline_value --detach" } ] } ] } });
+            "command": "/b/tokenmoth report '--key=tm_inline_value' --detach" } ] } ] } });
         let out = apply_setup(&mut root, "/b/tokenmoth", DEFAULT_API).unwrap();
         assert!(out.removed_inline_key);
         assert!(out.previous_bins.iter().all(|b| !b.contains("tm_")));
@@ -2364,6 +2381,11 @@ mod tests {
         symlink("../tokenmoth/bin/cli.js", dotbin.join("tokenmoth")).unwrap();
         let path = std::env::join_paths([&dotbin]).unwrap();
         assert!(other_binaries_on_path(&pkg.join("vendor/tokenmoth"), &path).is_empty());
+        // Running another binary: the npm install IS a second tokenmoth.
+        let cargo = base.join("cargo/bin");
+        std::fs::create_dir_all(&cargo).unwrap();
+        std::fs::write(cargo.join("tokenmoth"), "").unwrap();
+        assert_eq!(other_binaries_on_path(&cargo.join("tokenmoth"), &path), vec![dotbin.join("tokenmoth")]);
         let _ = std::fs::remove_dir_all(&base);
     }
 
