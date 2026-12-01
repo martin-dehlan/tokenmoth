@@ -126,7 +126,7 @@ compile** needed to use it. Pick one:
 **npm** (every Claude Code user already has Node — lowest friction):
 
 ```bash
-npx tokenmoth setup --key <your-key>     # one-off, no install
+npx tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com   # one-off, no install
 npm install -g tokenmoth                  # or install globally
 ```
 

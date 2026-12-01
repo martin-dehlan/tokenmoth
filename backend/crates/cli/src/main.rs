@@ -22,7 +22,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const DEFAULT_API: &str = "https://api.tokenmoth.dev";
+const DEFAULT_API: &str = "https://api.tokenmoth.com";
 
 /// Hook events we register the reporter under:
 ///   * `Stop`       — after every assistant response → near-live per-turn updates.
@@ -315,29 +315,154 @@ fn cmd_setup(key: &str, api_url: &str, local: bool) -> anyhow::Result<()> {
 
     // Use this binary's absolute path so the hook resolves regardless of the
     // PATH the Claude Code hook runner sees. Falls back to a bare `tokenmoth`.
-    // Shell-quoted: macOS paths regularly contain spaces.
-    let bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_string))
-        .unwrap_or_else(|| "tokenmoth".to_string());
-    let command =
-        format!("{} report --api-url {} --detach", shell_quote(&bin), shell_quote(api_url));
+    let exe = std::env::current_exe().ok();
+    let bin = exe.as_deref().and_then(|p| p.to_str()).unwrap_or("tokenmoth").to_string();
 
-    // Remove any existing tokenmoth groups first so a re-run upgrades an
-    // old-format hook (which embedded --key) to the new key-free command.
-    let before = root.clone();
-    uninstall_hook(&mut root);
-    install_hook(&mut root, &command)?;
-
-    println!("✓ API key saved to {} (mode 0600)", cred.display());
-    if root == before {
-        println!("tokenmoth hooks already installed in {}", path.display());
-        return Ok(());
+    // Always replaces existing tokenmoth hooks (#260): a re-run with a new key,
+    // another binary or an old-format hook (inline --key) ends with one
+    // key-free hook per event that runs THIS binary.
+    let outcome = apply_setup(&mut root, &bin, api_url)?;
+    if outcome.changed {
+        write_settings(&path, &root)?;
     }
-    write_settings(&path, &root)?;
-    println!("✓ tokenmoth hooks installed ({}) → {}", EVENTS.join(" + "), path.display());
+
+    println!("✓ API key {} saved to {} (mode 0600)", key_hint(key), cred.display());
+    if outcome.changed {
+        println!("✓ tokenmoth hooks installed ({}) → {}", EVENTS.join(" + "), path.display());
+    } else {
+        println!("✓ tokenmoth hooks already up to date in {}", path.display());
+    }
+    println!("  hooks run {bin} → {api_url}");
     println!("  Stop → live per-turn updates · SessionEnd → final flush. Repo auto-detected.");
+    for old in outcome.previous_bins.iter().filter(|b| **b != bin) {
+        println!("⚠ replaced hooks that ran {old}; they now run {bin}");
+    }
+    if outcome.removed_inline_key {
+        println!("⚠ removed an API key stored inline in the old hook command; revoke it in the dashboard if it is no longer used");
+    }
+    if let Some(exe) = exe.as_deref() {
+        let path_var = std::env::var_os("PATH").unwrap_or_default();
+        for other in other_binaries_on_path(exe, &path_var) {
+            println!(
+                "⚠ another tokenmoth is on PATH: {} (typing `tokenmoth` may run a different version than the hooks)",
+                other.display()
+            );
+        }
+    }
     Ok(())
+}
+
+/// What `setup` changed in the settings JSON (pure, unit-tested).
+#[derive(Debug, PartialEq)]
+struct SetupOutcome {
+    /// The settings changed and must be written.
+    changed: bool,
+    /// Binaries the replaced tokenmoth hooks ran (deduplicated, in order).
+    previous_bins: Vec<String>,
+    /// A replaced hook carried `--key` (format before the credentials file).
+    removed_inline_key: bool,
+}
+
+/// Replace every tokenmoth hook group with one key-free hook per event that
+/// runs `bin` against `api_url`. The key itself lives in the credentials file.
+fn apply_setup(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<SetupOutcome> {
+    let command =
+        format!("{} report --api-url {} --detach", shell_quote(bin), shell_quote(api_url));
+    let old_commands = tokenmoth_hook_commands(root);
+    let mut previous_bins: Vec<String> = Vec::new();
+    for b in old_commands.iter().filter_map(|c| hook_binary(c)) {
+        if !previous_bins.contains(&b) {
+            previous_bins.push(b);
+        }
+    }
+    let removed_inline_key =
+        old_commands.iter().any(|c| {
+            c.split_whitespace().map(|w| w.trim_matches(|q| q == '\'' || q == '"')).any(|w| {
+                w == "--key" || w.starts_with("--key=")
+            })
+        });
+
+    let before = root.clone();
+    uninstall_hook(root);
+    install_hook(root, &command)?;
+    Ok(SetupOutcome { changed: *root != before, previous_bins, removed_inline_key })
+}
+
+/// The commands of every tokenmoth hook under our events.
+fn tokenmoth_hook_commands(root: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for ev in EVENTS {
+        let groups = root.pointer(&format!("/hooks/{ev}")).and_then(|a| a.as_array());
+        for g in groups.into_iter().flatten().filter(|g| group_has_tokenmoth(g)) {
+            for h in g.get("hooks").and_then(|h| h.as_array()).into_iter().flatten() {
+                if let Some(c) = h.get("command").and_then(|c| c.as_str()) {
+                    if is_tokenmoth_report(c) {
+                        out.push(c.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The binary a hook command runs: the program word right before ` report`,
+/// unquoted. Only that word, so an `env KEY=… tokenmoth report` prefix written
+/// by hand never ends up in setup's output.
+fn hook_binary(command: &str) -> Option<String> {
+    // The ` report` that follows the tokenmoth binary, not one inside a path
+    // such as `'/Users/x/My report/tokenmoth' report`.
+    let idx = command.match_indices(" report").map(|(i, _)| i).find(|&i| {
+        let before = command[..i].trim_end_matches(['\'', '"']);
+        before.ends_with("tokenmoth") || before.ends_with("tokenmoth.exe")
+    })?;
+    let prefix = command[..idx].trim();
+    let bin = match prefix.chars().last()? {
+        q @ ('\'' | '"') => {
+            let inner = &prefix[..prefix.len() - 1];
+            &inner[inner.rfind(q)? + 1..]
+        }
+        _ => prefix.rsplit(char::is_whitespace).next()?,
+    };
+    (!bin.is_empty() && !bin.contains('=')).then(|| bin.to_string())
+}
+
+/// A short, safe hint of the key: its first 7 characters (`tm_c674…`), fewer
+/// for an unusually short key. Never the whole key.
+fn key_hint(key: &str) -> String {
+    let n = key.chars().count();
+    let shown = if n >= 16 { 7 } else { n / 4 };
+    format!("{}…", key.chars().take(shown).collect::<String>())
+}
+
+/// Other `tokenmoth` executables on `path_var` that are not `current` (after
+/// resolving symlinks), in PATH order and deduplicated.
+fn other_binaries_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let name = if cfg!(windows) { "tokenmoth.exe" } else { "tokenmoth" };
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let me = canon(current);
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut out = Vec::new();
+    for dir in std::env::split_paths(path_var) {
+        let cand = dir.join(name);
+        if !cand.is_file() {
+            continue;
+        }
+        let c = canon(&cand);
+        // npm puts its launcher on PATH as `tokenmoth` (a link to bin/cli.js).
+        // It is not a second install when it runs the vendored binary that is
+        // running now; a launcher of another npm install still counts.
+        let npm_launcher = c.extension().is_some_and(|e| e == "js")
+            && c.parent()
+                .and_then(Path::parent)
+                .is_some_and(|pkg| canon(&pkg.join("vendor").join(name)) == me);
+        if c == me || npm_launcher || seen.contains(&c) {
+            continue;
+        }
+        seen.push(c);
+        out.push(cand);
+    }
+    out
 }
 
 fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
@@ -416,6 +541,14 @@ fn uninstall_hook(root: &mut Value) -> usize {
     removed
 }
 
+/// A hook command that runs `tokenmoth report`. Shell quotes are stripped so
+/// `'/path with space/tokenmoth' report` matches as well as the legacy unquoted
+/// form; `tokenmoth.exe report` is the Windows binary (#260).
+fn is_tokenmoth_report(command: &str) -> bool {
+    let c = command.replace(['\'', '"'], "");
+    ["tokenmoth report", "tokenmoth.exe report"].iter().any(|m| c.contains(m))
+}
+
 fn group_has_tokenmoth(group: &Value) -> bool {
     group
         .get("hooks")
@@ -424,9 +557,7 @@ fn group_has_tokenmoth(group: &Value) -> bool {
             hs.iter().any(|h| {
                 h.get("command")
                     .and_then(|c| c.as_str())
-                    // Strip shell quotes so `'/path with space/tokenmoth' report`
-                    // (quoted binary) matches as well as the legacy unquoted form.
-                    .map(|c| c.replace(['\'', '"'], "").contains("tokenmoth report"))
+                    .map(is_tokenmoth_report)
                     .unwrap_or(false)
             })
         })
@@ -2116,13 +2247,146 @@ mod tests {
     #[test]
     fn shell_quote_only_when_needed() {
         assert_eq!(shell_quote("/usr/local/bin/tokenmoth"), "/usr/local/bin/tokenmoth");
-        assert_eq!(shell_quote("https://api.tokenmoth.dev"), "https://api.tokenmoth.dev");
+        assert_eq!(shell_quote("https://api.tokenmoth.com"), "https://api.tokenmoth.com");
         assert_eq!(
             shell_quote("/Applications/My Tools/tokenmoth"),
             "'/Applications/My Tools/tokenmoth'"
         );
         // embedded single quote is escaped the POSIX way
         assert_eq!(shell_quote("a'b"), r"'a'\''b'");
+    }
+
+    #[test]
+    fn setup_twice_with_different_keys_keeps_second_key_and_one_hook_per_event() {
+        let dir = std::env::temp_dir().join(format!("tm_setup_twice_{}", std::process::id()));
+        let cred = dir.join("credentials");
+        let mut root = json!({ "model": "opus" });
+
+        write_credentials_file(&cred, "tm_first_key_aaaaaaaa").unwrap();
+        assert!(apply_setup(&mut root, "/opt/tm/tokenmoth", DEFAULT_API).unwrap().changed);
+        write_credentials_file(&cred, "tm_second_key_bbbbbbb").unwrap();
+        // Same binary + URL: the settings stay as they are.
+        assert!(!apply_setup(&mut root, "/opt/tm/tokenmoth", DEFAULT_API).unwrap().changed);
+
+        assert_eq!(std::fs::read_to_string(&cred).unwrap(), "tm_second_key_bbbbbbb\n");
+        for ev in EVENTS {
+            let groups = root["hooks"][ev].as_array().unwrap();
+            assert_eq!(groups.len(), 1, "{ev}");
+            let cmd = groups[0]["hooks"][0]["command"].as_str().unwrap();
+            assert_eq!(cmd, "/opt/tm/tokenmoth report --api-url https://api.tokenmoth.com --detach");
+        }
+        assert_eq!(root["model"], "opus");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn setup_replaces_legacy_inline_key_hook_from_another_binary() {
+        let legacy = json!({ "hooks": [ { "type": "command",
+            "command": "/home/u/.cargo/bin/tokenmoth report --key tm_old_key_zzzz --api-url u --detach" } ] });
+        let mut root = json!({ "hooks": {
+            "Stop": [ legacy.clone() ],
+            "SessionEnd": [ legacy ],
+            "PreToolUse": [ { "hooks": [ { "type": "command", "command": "echo keep" } ] } ]
+        } });
+        let out = apply_setup(&mut root, "/home/u/.local/bin/tokenmoth", DEFAULT_API).unwrap();
+        assert!(out.changed);
+        assert!(out.removed_inline_key);
+        assert_eq!(out.previous_bins, vec!["/home/u/.cargo/bin/tokenmoth".to_string()]);
+        let serialized = root.to_string();
+        assert!(!serialized.contains("tm_old_key_zzzz"));
+        assert!(!serialized.contains(".cargo/bin"));
+        assert!(root["hooks"]["PreToolUse"].is_array());
+        assert_eq!(root["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hook_binary_handles_plain_and_quoted_paths() {
+        assert_eq!(
+            hook_binary("/usr/local/bin/tokenmoth report --api-url u --detach").as_deref(),
+            Some("/usr/local/bin/tokenmoth")
+        );
+        assert_eq!(
+            hook_binary("'/Applications/My Tools/tokenmoth' report --detach").as_deref(),
+            Some("/Applications/My Tools/tokenmoth")
+        );
+        assert_eq!(hook_binary("echo keep"), None);
+        assert_eq!(
+            hook_binary("'/Users/x/My report/tokenmoth' report --detach").as_deref(),
+            Some("/Users/x/My report/tokenmoth")
+        );
+    }
+
+    #[test]
+    fn key_hint_never_shows_the_whole_key() {
+        assert_eq!(key_hint("tm_c674abcdef0123456789"), "tm_c674…");
+        assert_eq!(key_hint("tm_short"), "tm…");
+        assert_eq!(key_hint(""), "…");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_binaries_on_path_skips_self_and_duplicates() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("tm_path_scan_{}", std::process::id()));
+        let (a, b, c) = (base.join("a"), base.join("b"), base.join("c"));
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(a.join("tokenmoth"), "").unwrap(); // the running binary
+        std::fs::write(b.join("tokenmoth"), "").unwrap(); // a second install
+        symlink(a.join("tokenmoth"), c.join("tokenmoth")).unwrap(); // link to self
+        let path = std::env::join_paths([&a, &b, &c, &b]).unwrap();
+        assert_eq!(other_binaries_on_path(&a.join("tokenmoth"), &path), vec![b.join("tokenmoth")]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn setup_twice_on_windows_paths_keeps_one_hook_per_event() {
+        let bin = r"C:\Users\u\AppData\Roaming\npm\node_modules\tokenmoth\vendor\tokenmoth.exe";
+        let mut root = json!({});
+        assert!(apply_setup(&mut root, bin, DEFAULT_API).unwrap().changed);
+        let again = apply_setup(&mut root, bin, DEFAULT_API).unwrap();
+        assert!(!again.changed);
+        assert_eq!(again.previous_bins, vec![bin.to_string()]);
+        for ev in EVENTS {
+            assert_eq!(root["hooks"][ev].as_array().unwrap().len(), 1, "{ev}");
+        }
+        assert_eq!(uninstall_hook(&mut root), 2);
+    }
+
+    #[test]
+    fn hook_binary_never_returns_an_env_prefix_or_key() {
+        let cmd = "env TOKENMOTH_API_KEY=tm_secret_value tokenmoth report --detach";
+        assert_eq!(hook_binary(cmd).as_deref(), Some("tokenmoth"));
+        assert_eq!(hook_binary("TOKENMOTH_API_KEY=tm_secret_value report"), None);
+        let mut root = json!({ "hooks": { "Stop": [ { "hooks": [ { "type": "command",
+            "command": "/b/tokenmoth report '--key=tm_inline_value' --detach" } ] } ] } });
+        let out = apply_setup(&mut root, "/b/tokenmoth", DEFAULT_API).unwrap();
+        assert!(out.removed_inline_key);
+        assert!(out.previous_bins.iter().all(|b| !b.contains("tm_")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_binaries_on_path_ignores_the_npm_launcher() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("tm_npm_layout_{}", std::process::id()));
+        let pkg = base.join("node_modules/tokenmoth");
+        let dotbin = base.join("node_modules/.bin");
+        for d in [pkg.join("vendor"), pkg.join("bin"), dotbin.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(pkg.join("vendor/tokenmoth"), "").unwrap(); // running binary
+        std::fs::write(pkg.join("bin/cli.js"), "").unwrap();
+        symlink("../tokenmoth/bin/cli.js", dotbin.join("tokenmoth")).unwrap();
+        let path = std::env::join_paths([&dotbin]).unwrap();
+        assert!(other_binaries_on_path(&pkg.join("vendor/tokenmoth"), &path).is_empty());
+        // Running another binary: the npm install IS a second tokenmoth.
+        let cargo = base.join("cargo/bin");
+        std::fs::create_dir_all(&cargo).unwrap();
+        std::fs::write(cargo.join("tokenmoth"), "").unwrap();
+        assert_eq!(other_binaries_on_path(&cargo.join("tokenmoth"), &path), vec![dotbin.join("tokenmoth")]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
