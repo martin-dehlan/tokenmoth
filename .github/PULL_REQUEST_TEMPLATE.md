@@ -9,6 +9,6 @@
 ## Checklist
 
 - [ ] `cargo fmt` / `cargo clippy` / `cargo test` pass (backend changes)
-- [ ] `npx tsc --noEmit` and `npm run build` pass (frontend changes)
+- [ ] `npx tsc --noEmit`, `npm test` and `npm run build` pass (frontend changes)
 - [ ] No secrets or private data in the diff
 - [ ] Docs updated if behavior changed
