@@ -10,6 +10,7 @@ set -eu
 
 BASE="${TOKENMOTH_DIST_BASE:-https://github.com/martin-dehlan/tokenmoth/releases/latest/download}"
 BINDIR="${TOKENMOTH_BIN_DIR:-$HOME/.local/bin}"
+seen=""
 
 os="$(uname -s)"
 arch="$(uname -m)"
@@ -69,4 +70,32 @@ case ":$PATH:" in
   *":$BINDIR:"*) : ;;
   *) echo "  add to your shell profile:  export PATH=\"$BINDIR:\$PATH\"" ;;
 esac
+
+# Every `tokenmoth` on PATH, like `which -a`, with its version; the first one
+# is what a new shell runs. An older build there (cargo install, npm -g)
+# shadows this one, so say exactly what to remove (#263).
+first=""
+echo "  tokenmoth on PATH (first one wins):"
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  bin="${dir:-.}/tokenmoth"
+  [ -f "$bin" ] && [ -x "$bin" ] || continue
+  case " $seen " in *" $bin "*) continue ;; esac
+  seen="${seen:-} $bin"
+  ver="$("$bin" --version 2>/dev/null | awk 'NR==1{print $NF}')"
+  if [ -z "$first" ]; then first="$bin"; mark="→"; else mark=" "; fi
+  echo "  $mark $bin  ${ver:-version unknown}"
+done
+IFS=$old_ifs
+if [ -n "$first" ] && [ "$first" != "$BINDIR/tokenmoth" ]; then
+  target="$(readlink "$first" 2>/dev/null || true)"
+  case "$first $target" in
+    */.cargo/bin/*) fix="cargo uninstall tokenmoth-cli" ;;
+    *node_modules/tokenmoth/*) fix="npm uninstall -g tokenmoth" ;;
+    *) fix="rm $first" ;;
+  esac
+  echo "⚠ $first runs when you type \`tokenmoth\`, not the one just installed."
+  echo "  remove it:  $fix"
+fi
 echo "  next:  tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com"

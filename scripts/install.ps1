@@ -58,4 +58,25 @@ if (($userPath -split ';') -notcontains $BinDir) {
   Write-Host "  added $BinDir to your user PATH (restart your terminal to pick it up)."
 }
 
+# Every tokenmoth on PATH, like `which -a`, with its version; the first one is
+# what a new terminal runs. An older build there (cargo install, npm -g)
+# shadows this one, so say exactly what to remove (#263).
+$installed = Join-Path $BinDir 'tokenmoth.exe'
+$found = @(Get-Command tokenmoth -CommandType Application -All -ErrorAction SilentlyContinue |
+  Select-Object -ExpandProperty Source -Unique)
+Write-Host '  tokenmoth on PATH (first one wins):'
+for ($i = 0; $i -lt $found.Count; $i++) {
+  $ver = try { ((& $found[$i] --version 2>$null) -split '\s+')[-1] } catch { $null }
+  if (-not $ver) { $ver = 'version unknown' }
+  $mark = if ($i -eq 0) { '->' } else { '  ' }
+  Write-Host "  $mark $($found[$i])  $ver"
+}
+if ($found.Count -gt 0 -and $found[0] -ne $installed) {
+  $first = $found[0]
+  $fix = if ($first -like '*\.cargo\bin\*') { 'cargo uninstall tokenmoth-cli' }
+    elseif ($first -like '*\npm\*') { 'npm uninstall -g tokenmoth' }
+    else { "Remove-Item '$first'" }
+  Write-Host "! $first runs when you type ``tokenmoth``, not the one just installed."
+  Write-Host "  remove it:  $fix"
+}
 Write-Host '  next:  tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com'

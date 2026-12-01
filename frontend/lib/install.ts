@@ -32,27 +32,28 @@ export function installLines(os: Os): string[] {
   return os === "windows" ? [PWSH] : [CURL];
 }
 
+// npx reuses a cached copy for a bare package name, so an old build could
+// keep answering (#263); @latest always resolves the current release.
+// -y skips npx's first-run "Ok to proceed?" prompt.
+const NPX = "npx -y tokenmoth@latest";
+
 // Full command sequence for a method. `setupArgs` is the trailing argument
-// string for `setup` (e.g. "--key abc --api-url …" or the teaser dots).
+// string for `setup` (e.g. "--api-url …"). It never carries the key: setup
+// asks for it and stores it in ~/.tokenmoth/credentials, so the key stays
+// out of commands people copy, share and keep in shell history (#263).
 // npm runs install + setup in a single `npx` line; the script path is the
 // installer one-liner followed by a separate `tokenmoth setup`.
 export function installSequence(method: Method, os: Os, setupArgs: string): string[] {
-  if (method === "npm") {
-    // -y skips npx's first-run "Ok to proceed?" prompt so the one-liner runs
-    // start-to-finish without interruption.
-    return [`npx -y tokenmoth setup ${setupArgs}`];
-  }
-  return [...installLines(os), `tokenmoth setup ${setupArgs}`];
+  const setup = `setup ${setupArgs}`.trim();
+  if (method === "npm") return [`${NPX} ${setup}`];
+  return [...installLines(os), `tokenmoth ${setup}`];
 }
 
-// The one-time history-import command. Once the CLI is installed (via setup),
-// npm users still reach it through `npx`; script users have the bare binary on
-// PATH. Idempotent server-side, so it's always safe to re-run.
-export function backfillCommand(method: Method, key: string, apiUrl: string): string {
-  const args = `--key ${key} --api-url ${apiUrl}`;
-  return method === "npm"
-    ? `npx -y tokenmoth backfill ${args}`
-    : `tokenmoth backfill ${args}`;
+// The one-time history-import command. It reads the key setup saved, so it
+// carries none. Idempotent server-side, so it's always safe to re-run.
+export function backfillCommand(method: Method, apiUrl: string): string {
+  const args = `--api-url ${apiUrl}`;
+  return method === "npm" ? `${NPX} backfill ${args}` : `tokenmoth backfill ${args}`;
 }
 
 // Short caption shown under the install block. Only the script path has caveats
