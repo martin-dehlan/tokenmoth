@@ -83,8 +83,13 @@ resolve() {
   done
   echo "$(cd -P "$(dirname "$f")" 2>/dev/null && pwd)/$(basename "$f")"
 }
+# `tokenmoth --version` prints `tokenmoth x.y.z`; anything else counts as unknown.
+version_of() {
+  v="$("$1" --version 2>/dev/null | awk 'NR==1{print $NF}')"
+  case "$v" in [0-9]*.[0-9]*.[0-9]*) echo "$v" ;; *) echo "" ;; esac
+}
 installed="$(resolve "$BINDIR/tokenmoth")"
-new_ver="$("$BINDIR/tokenmoth" --version 2>/dev/null | awk 'NR==1{print $NF}')"
+new_ver="$(version_of "$BINDIR/tokenmoth")"
 first=""
 first_ver=""
 echo "  tokenmoth on PATH (first one wins):"
@@ -96,7 +101,7 @@ for dir in $PATH; do
   real="$(resolve "$bin")"
   case " $seen " in *" $real "*) continue ;; esac
   seen="${seen:-} $real"
-  ver="$("$bin" --version 2>/dev/null | awk 'NR==1{print $NF}')"
+  ver="$(version_of "$bin")"
   if [ -z "$first" ]; then first="$bin"; first_ver="$ver"; mark="→"; else mark=" "; fi
   echo "  $mark $bin  ${ver:-version unknown}"
 done
@@ -106,7 +111,7 @@ IFS=$old_ifs
 # installed, or its version could not be read.
 stale=""
 if [ -n "$first" ] && [ "$(resolve "$first")" != "$installed" ]; then
-  if [ -z "$first_ver" ]; then
+  if [ -z "$first_ver" ] || [ -z "$new_ver" ]; then
     stale=1
   elif [ "$first_ver" != "$new_ver" ] &&
     [ "$(printf '%s\n%s\n' "$first_ver" "$new_ver" | sort -t. -k1,1n -k2,2n -k3,3n | head -n1)" = "$first_ver" ]; then
@@ -118,9 +123,9 @@ if [ -n "$stale" ]; then
   case "$first $target" in
     */.cargo/bin/*) fix="cargo uninstall tokenmoth-cli" ;;
     *node_modules/tokenmoth/*) fix="npm uninstall -g tokenmoth" ;;
-    *) fix="rm '$first'" ;;
+    *) fix="rm '$(printf %s "$first" | sed "s/'/'\\\\''/g")'" ;;
   esac
-  echo "⚠ $first (${first_ver:-version unknown}) runs when you type \`tokenmoth\`, not the $new_ver just installed."
+  echo "⚠ $first (${first_ver:-version unknown}) runs when you type \`tokenmoth\`, not the ${new_ver:-unknown} just installed."
   echo "  remove it:  $fix"
 fi
 echo "  next:  tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com"

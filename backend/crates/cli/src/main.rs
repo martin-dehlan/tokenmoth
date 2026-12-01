@@ -456,19 +456,19 @@ fn removal_hint(p: &Path) -> String {
     }
     // The npx cache entry: the ancestor whose parent is `_npx`.
     if let Some(entry) = p.ancestors().find(|a| a.parent().and_then(Path::file_name) == Some("_npx".as_ref())) {
-        return remove_command(entry, true);
+        return remove_command(entry, true, cfg!(windows));
     }
     if s.contains("/node_modules/tokenmoth/") {
         return "npm uninstall -g tokenmoth".to_string();
     }
-    remove_command(p, false)
+    remove_command(p, false, cfg!(windows))
 }
 
 /// A shell command that deletes `p`, with the path quoted for the user's
 /// shell: PowerShell on Windows, sh elsewhere.
-fn remove_command(p: &Path, dir: bool) -> String {
+fn remove_command(p: &Path, dir: bool, windows: bool) -> String {
     let s = p.to_string_lossy();
-    if cfg!(windows) {
+    if windows {
         let flags = if dir { " -Recurse -Force" } else { "" };
         format!("Remove-Item{flags} '{}'", s.replace('\'', "''"))
     } else {
@@ -2059,13 +2059,14 @@ mod tests {
         assert_eq!(removal_hint(Path::new("/Users/a b/bin/tokenmoth")), "rm '/Users/a b/bin/tokenmoth'");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn removal_hint_uses_powershell_on_windows() {
+    fn remove_command_uses_powershell_quoting_on_windows() {
+        let p = Path::new(r"C:\Users\o'b\AppData\Local\npm-cache\_npx\0a1b");
         assert_eq!(
-            removal_hint(Path::new(r"C:\Users\u\AppData\Local\npm-cache\_npx\0a1b\node_modules\tokenmoth")),
-            r"Remove-Item -Recurse -Force 'C:\Users\u\AppData\Local\npm-cache\_npx\0a1b'"
+            remove_command(p, true, true),
+            r"Remove-Item -Recurse -Force 'C:\Users\o''b\AppData\Local\npm-cache\_npx\0a1b'"
         );
+        assert_eq!(remove_command(Path::new("/x/it's"), false, false), r"rm '/x/it'\''s'");
     }
 
     #[cfg(unix)]

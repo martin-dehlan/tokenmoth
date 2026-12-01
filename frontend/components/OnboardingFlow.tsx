@@ -134,6 +134,7 @@ export default function OnboardingFlow() {
     try {
       await navigator.clipboard.writeText(key);
       setKeyCopied(true);
+      setKeyCopyFailed(false);
       setTimeout(() => setKeyCopied(false), 1600);
     } catch {
       setKeyCopyFailed(true);

@@ -75,13 +75,16 @@ if ($found.Count -eq 0) { Write-Host "    none yet (open a new terminal so PATH 
 $resolve = { param($p) try { (Resolve-Path -LiteralPath $p).ProviderPath } catch { $p } }
 $newVer = try { ((& $installed --version 2>$null) -split '\s+')[-1] } catch { $null }
 $firstVer = if ($found.Count -gt 0) { try { ((& $found[0] --version 2>$null) -split '\s+')[-1] } catch { $null } }
-$older = (-not $firstVer) -or ((($firstVer -as [version]) -and ($newVer -as [version])) -and ([version]$firstVer -lt [version]$newVer))
+$older = (-not ($firstVer -as [version])) -or (($newVer -as [version]) -and ([version]$firstVer -lt [version]$newVer))
 if ($found.Count -gt 0 -and (& $resolve $found[0]) -ne (& $resolve $installed) -and $older) {
   $first = $found[0]
   $fix = if ($first -like '*\.cargo\bin\*') { 'cargo uninstall tokenmoth-cli' }
-    elseif ($first -like '*\npm\tokenmoth*' -or $first -like '*\node_modules\tokenmoth\*') { 'npm uninstall -g tokenmoth' }
-    else { "Remove-Item '$first'" }
-  Write-Host "! $first runs when you type ``tokenmoth``, not the one just installed."
+    elseif ($first -like '*\npm\tokenmoth*' -or $first -like '*\node_modules\tokenmoth\*' -or
+      (Test-Path (Join-Path (Split-Path $first) 'node_modules\tokenmoth'))) { 'npm uninstall -g tokenmoth' }
+    else { "Remove-Item '$($first.Replace("'", "''"))'" }
+  $shownFirst = if ($firstVer -as [version]) { $firstVer } else { 'version unknown' }
+  $shownNew = if ($newVer) { $newVer } else { 'unknown' }
+  Write-Host "! $first ($shownFirst) runs when you type ``tokenmoth``, not the $shownNew just installed."
   Write-Host "  remove it:  $fix"
 }
 Write-Host '  next:  tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com'
