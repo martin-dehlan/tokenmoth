@@ -87,4 +87,4 @@ if ($found.Count -gt 0 -and (& $resolve $found[0]) -ne (& $resolve $installed) -
   Write-Host "! $first ($shownFirst) runs when you type ``tokenmoth``, not the $shownNew just installed."
   Write-Host "  remove it:  $fix"
 }
-Write-Host '  next:  tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com'
+Write-Host '  next:  tokenmoth setup --api-url https://api.tokenmoth.com'

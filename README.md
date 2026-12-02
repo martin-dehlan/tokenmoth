@@ -126,7 +126,7 @@ compile** needed to use it. Pick one:
 **npm** (every Claude Code user already has Node — lowest friction):
 
 ```bash
-npx tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com   # one-off, no install
+npx -y tokenmoth@latest setup --api-url https://api.tokenmoth.com   # one-off, no install
 npm install -g tokenmoth                  # or install globally
 ```
 
@@ -140,7 +140,7 @@ irm  https://get.tokenmoth.com/install.ps1 | iex              # Windows (PowerSh
 Then register the hook:
 
 ```bash
-tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com
+tokenmoth setup --api-url https://api.tokenmoth.com   # paste your key when asked
 ```
 
 Installers download the right binary for your OS/arch (macOS + Linux arm64/x64,
