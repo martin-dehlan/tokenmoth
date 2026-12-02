@@ -7,7 +7,7 @@ platform from the public distribution host.
 
 ```bash
 # one-off, no install
-npx -y tokenmoth@latest setup --api-url https://api.tokenmoth.com
+npx -y tokenmoth@latest setup --api-url https://api.tokenmoth.com   # asks for your key
 
 # or install globally
 npm install -g tokenmoth
