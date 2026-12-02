@@ -1,7 +1,7 @@
 //! tokenmoth-cli — installs the Claude Code hook and reports session token usage.
 //!
 //! Subcommands:
-//!   * `tokenmoth setup --key tf_...`  — stores the key in ~/.tokenmoth/credentials
+//!   * `tokenmoth setup` (asks for the key; `--key` / `TOKENMOTH_API_KEY` for scripts) — stores it in ~/.tokenmoth/credentials
 //!     (mode 0600) and deep-merges a SessionEnd hook into ~/.claude/settings.json
 //!     (or ./.claude with --local), preserving every existing setting. The installed
 //!     hook runs `report --detach` with NO key in argv — argv is visible in `ps`

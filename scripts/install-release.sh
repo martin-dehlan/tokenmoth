@@ -128,4 +128,4 @@ if [ -n "$stale" ]; then
   echo "⚠ $first (${first_ver:-version unknown}) runs when you type \`tokenmoth\`, not the ${new_ver:-unknown} just installed."
   echo "  remove it:  $fix"
 fi
-echo "  next:  tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com"
+echo "  next:  tokenmoth setup --api-url https://api.tokenmoth.com"

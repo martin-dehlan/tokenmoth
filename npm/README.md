@@ -7,11 +7,11 @@ platform from the public distribution host.
 
 ```bash
 # one-off, no install
-npx tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com
+npx -y tokenmoth@latest setup --api-url https://api.tokenmoth.com   # asks for your key
 
 # or install globally
 npm install -g tokenmoth
-tokenmoth setup --key <your-key> --api-url https://api.tokenmoth.com
+tokenmoth setup --api-url https://api.tokenmoth.com   # paste your key when asked
 ```
 
 Other install paths (curl / PowerShell / Homebrew) and full docs:
@@ -23,7 +23,7 @@ Already used Claude Code before installing? Pull your history in (idempotent —
 safe to re-run, and totals add up across machines without double-counting):
 
 ```bash
-tokenmoth backfill --key <your-key> --api-url https://api.tokenmoth.com
+tokenmoth backfill --api-url https://api.tokenmoth.com
 # --repo <name> to import a single repo · --dry-run to preview · --since <date>
 ```
 
