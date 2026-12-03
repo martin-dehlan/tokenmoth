@@ -156,7 +156,7 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
                           ? "bg-danger/10 text-danger border-danger/60 font-medium"
                           : "text-muted border-hair"
                       }`}
-                      title={dead ? "loaded but never called this session — drop it" : undefined}
+                      title={dead ? "loaded but never called this session, drop it" : undefined}
                     >
                       {m}
                       {hasAnatomy && (
@@ -174,12 +174,12 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
                 {hasAnatomy ? (
                   <>
                     Every loaded server&apos;s tool schemas sit in the {fmtTokens(s.baselineTokens)}{" "}
-                    baseline re-read on each of the {s.turnCount} calls — servers at 0 calls paid
+                    baseline re-read on each of the {s.turnCount} calls. Servers at 0 calls paid
                     that price for nothing this session.
                   </>
                 ) : (
                   <>
-                    Per-server token cost isn&apos;t separately measurable — MCP tool schemas are
+                    Per-server token cost isn&apos;t separately measurable: MCP tool schemas are
                     injected into the request, not the transcript. That cost is already counted in
                     this session&apos;s totals above.
                   </>

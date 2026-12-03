@@ -58,7 +58,7 @@ export default function PlanBudget() {
           setLoadErr(`Couldn't load your current budget (${r.status}).`);
         }
       } catch {
-        setLoadErr("Couldn't load your current budget — check your connection.");
+        setLoadErr("Couldn't load your current budget. Check your connection.");
       }
     })();
   }, []);
@@ -161,7 +161,7 @@ export default function PlanBudget() {
       {isSubscription && (
         <>
           <p className="text-[11px] text-faint leading-relaxed">
-            Flat plan — extra usage doesn&apos;t cost extra. The dashboard shows your ROI vs API
+            Flat plan: extra usage doesn&apos;t cost extra. The dashboard shows your ROI vs API
             pricing instead of a spend alarm.
           </p>
           <label className="flex items-center gap-2 text-[12px] text-muted select-none">
@@ -179,7 +179,7 @@ export default function PlanBudget() {
 
       {planKey === "api" && (
         <p className="text-[11px] text-faint leading-relaxed">
-          Pay-as-you-go — your tokens bill at API rates. Set a monthly budget; the dashboard warns
+          Pay-as-you-go: your tokens bill at API rates. Set a monthly budget; the dashboard warns
           at 80% and 100%.
         </p>
       )}

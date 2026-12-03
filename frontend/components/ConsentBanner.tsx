@@ -17,7 +17,7 @@ const COPY = {
     body: (privacy: string) => (
       <>
         We always set cookies that are technically necessary to run the service (e.g. login). In
-        addition we use optional product analytics (PostHog) to improve TokenMoth — only with your
+        addition we use optional product analytics (PostHog) to improve TokenMoth, only with your
         consent. You can withdraw it any time via cookie settings in the footer. More in the{" "}
         <Link href={privacy} className="underline hover:text-ink">
           privacy policy

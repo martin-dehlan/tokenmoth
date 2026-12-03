@@ -90,7 +90,7 @@ export default function Landing() {
               See what Claude Code really costs you.
             </h1>
             <p className="mt-4 text-[13px] text-muted max-w-md leading-relaxed">
-              Track tokens, API-equivalent cost and plugin overhead across every repo —
+              Track tokens, API-equivalent cost and plugin overhead across every repo,
               automatically, from one install command.
             </p>
           </section>
@@ -137,7 +137,7 @@ export default function Landing() {
             >
               <span aria-hidden>🔒</span>
               <span className="underline decoration-dotted underline-offset-2">
-                transcripts stay local — see exactly what&apos;s sent
+                transcripts stay local. See exactly what&apos;s sent
               </span>
             </Link>
 

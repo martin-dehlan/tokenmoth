@@ -54,7 +54,7 @@ export default function OnboardingFlow() {
         // failures (actionable: retry). Never surface a raw status/stack.
         if (r.status === 401) {
           setSessionExpired(true);
-          setErr("Your session expired — sign in to continue.");
+          setErr("Your session expired. Sign in to continue.");
         } else {
           setErr("Couldn't create your key. Please try again.");
         }
@@ -146,7 +146,7 @@ export default function OnboardingFlow() {
       {/* step 1 */}
       <div>
         <div className="text-[10px] uppercase tracking-label text-muted mb-2.5">
-          1 · install &amp; connect — run in your terminal
+          1 · install &amp; connect: run in your terminal
         </div>
 
         {phase === "creating" || phase === "init" ? (
@@ -205,12 +205,12 @@ export default function OnboardingFlow() {
                 {copied ? "copied ✓" : "copy command"}
               </button>
               <span className="text-[10px] text-faint">
-                your transcripts stay local — only token counts are sent
+                your transcripts stay local, only token counts are sent
               </span>
             </div>
             {copyFailed && (
               <p className="mt-2 text-[10px] text-faint leading-relaxed" role="alert">
-                Couldn&apos;t copy automatically — select the command above and press{" "}
+                Couldn&apos;t copy automatically. Select the command above and press{" "}
                 <kbd className="font-mono">⌘/Ctrl + C</kbd>.
               </p>
             )}
@@ -274,7 +274,7 @@ export default function OnboardingFlow() {
           </div>
           <p className="text-[12px] text-muted leading-relaxed max-w-md mb-3">
             Already used Claude Code before installing? Pull your existing sessions in with one
-            command — your dashboard starts full instead of empty.
+            command, and your dashboard starts full instead of empty.
           </p>
           <BackfillCommand apiUrl={API_URL} method={method} />
         </div>

@@ -108,7 +108,7 @@ export default function KeyManager() {
       {created && (
         <div className="border border-accent rounded-btn bg-accent-faint p-4 flex flex-col gap-2">
           <div className="text-[10px] uppercase tracking-label text-accent">
-            new key — copy it now, it won't be shown again
+            new key: copy it now, it won't be shown again
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <code className="font-mono text-[13px] text-ink break-all">{created.key}</code>
@@ -129,7 +129,7 @@ export default function KeyManager() {
             {`$ ${setupCmd.replace("\n", "\n$ ")}`}
           </pre>
           <div className="text-[10px] uppercase tracking-label text-muted pt-2">
-            optional — import this machine&apos;s past sessions:
+            optional: import this machine&apos;s past sessions:
           </div>
           <BackfillCommand apiUrl={SETUP_API_URL} method="npm" />
         </div>
@@ -156,7 +156,7 @@ export default function KeyManager() {
             ))}
             {active.length === 0 && (
               <div className="py-6 text-[12px] text-faint">
-                no active keys — create one above
+                no active keys yet, create one above
               </div>
             )}
 
