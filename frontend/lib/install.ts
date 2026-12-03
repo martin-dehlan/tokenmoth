@@ -59,7 +59,7 @@ export function backfillCommand(method: Method, apiUrl: string): string {
 // Short caption shown under the install block. Only the script path has caveats
 // (PowerShell on Windows); npm is the same everywhere.
 export function methodNote(method: Method, os: Os): string | null {
-  if (method === "npm") return "Works on macOS, Linux and Windows — needs Node (you already have it for Claude Code).";
+  if (method === "npm") return "Works on macOS, Linux and Windows. Needs Node (you already have it for Claude Code).";
   if (os === "windows") return "Run in PowerShell. (On WSL, pick Linux instead.)";
   return null;
 }

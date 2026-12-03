@@ -73,7 +73,7 @@ export default async function RepoDetail(
         {!live && (
           <div className="mt-5 text-[11px] text-warn flex items-center gap-2">
             <span className="h-1.5 w-1.5 rounded-full bg-warn inline-block" />
-            demo mode — {error ?? "no live connection"}.
+            demo mode: {error ?? "no live connection"}.
           </div>
         )}
 

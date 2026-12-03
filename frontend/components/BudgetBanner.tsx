@@ -78,7 +78,7 @@ export default function BudgetBanner({ budget }: { budget: Budget }) {
     >
       <span className={`h-1.5 w-1.5 rounded-full ${over ? "bg-warn" : "bg-accent"}`} />
       <span className="font-medium">
-        {over ? "Over budget" : "Approaching budget"} — {fmtUsd(spendUsd)} of {fmtUsd(budgetUsd)} this
+        {over ? "Over budget" : "Approaching budget"}: {fmtUsd(spendUsd)} of {fmtUsd(budgetUsd)} this
         month ({pct.toFixed(0)}%)
       </span>
       <div className="track w-32 sm:w-44">

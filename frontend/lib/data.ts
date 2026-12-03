@@ -59,7 +59,7 @@ function normalize(a: ApiRepo): RepoUsage {
 
 export async function fetchRepos(accessToken: string, since = "30d"): Promise<ReposResult> {
   if (!accessToken) {
-    return { repos: DEMO_REPOS, since, source: "demo", error: "not signed in — showing demo data" };
+    return { repos: DEMO_REPOS, since, source: "demo", error: "not signed in, showing demo data" };
   }
   try {
     const res = await fetch(
@@ -71,14 +71,14 @@ export async function fetchRepos(accessToken: string, since = "30d"): Promise<Re
         repos: DEMO_REPOS,
         since,
         source: "demo",
-        error: `API responded ${res.status} — showing demo data`,
+        error: `API responded ${res.status}, showing demo data`,
       };
     }
     const data = (await res.json()) as { since: string; repos: ApiRepo[] };
     return { repos: data.repos.map(normalize), since: data.since, source: "live" };
   } catch (e) {
     const msg = e instanceof Error ? e.message : "fetch failed";
-    return { repos: DEMO_REPOS, since, source: "demo", error: `${msg} — showing demo data` };
+    return { repos: DEMO_REPOS, since, source: "demo", error: `${msg}, showing demo data` };
   }
 }
 
@@ -474,14 +474,14 @@ export async function fetchRepoSeries(
   tz = "UTC",
 ): Promise<SeriesResult> {
   if (!accessToken) {
-    return demoSeries(name, since, "not signed in — showing demo data");
+    return demoSeries(name, since, "not signed in, showing demo data");
   }
   try {
     const res = await fetch(
       `${API_URL}/v1/repos/${encodeURIComponent(name)}/series?since=${encodeURIComponent(since)}&tz=${encodeURIComponent(tz)}`,
       { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
     );
-    if (!res.ok) return demoSeries(name, since, `API responded ${res.status} — showing demo data`);
+    if (!res.ok) return demoSeries(name, since, `API responded ${res.status}, showing demo data`);
     const data = (await res.json()) as { repo: string; since: string; points: ApiSeriesPoint[] };
     return {
       repo: data.repo,
@@ -491,26 +491,26 @@ export async function fetchRepoSeries(
     };
   } catch (e) {
     const msg = e instanceof Error ? e.message : "fetch failed";
-    return demoSeries(name, since, `${msg} — showing demo data`);
+    return demoSeries(name, since, `${msg}, showing demo data`);
   }
 }
 
 // Account-wide daily series across all repos (GET /v1/series).
 export async function fetchAccountSeries(accessToken: string, since = "30d", tz = "UTC"): Promise<SeriesResult> {
   if (!accessToken) {
-    return demoSeries("all repos", since, "not signed in — showing demo data");
+    return demoSeries("all repos", since, "not signed in, showing demo data");
   }
   try {
     const res = await fetch(`${API_URL}/v1/series?since=${encodeURIComponent(since)}&tz=${encodeURIComponent(tz)}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
       cache: "no-store",
     });
-    if (!res.ok) return demoSeries("all repos", since, `API responded ${res.status} — showing demo data`);
+    if (!res.ok) return demoSeries("all repos", since, `API responded ${res.status}, showing demo data`);
     const data = (await res.json()) as { since: string; points: ApiSeriesPoint[] };
     return { repo: "all repos", since: data.since, points: data.points.map(normalizePoint), source: "live" };
   } catch (e) {
     const msg = e instanceof Error ? e.message : "fetch failed";
-    return demoSeries("all repos", since, `${msg} — showing demo data`);
+    return demoSeries("all repos", since, `${msg}, showing demo data`);
   }
 }
 
@@ -669,7 +669,7 @@ function errorDashboard(error: string): DashboardData {
 export async function fetchDashboard(accessToken: string, since = "30d", tz = "UTC"): Promise<DashboardData> {
   // Demo data is only for anonymous visitors (no session). Signed-in users get
   // a real error instead of fake data when the API fails.
-  if (!accessToken) return demoDashboard(since, "not signed in — showing demo data");
+  if (!accessToken) return demoDashboard(since, "not signed in, showing demo data");
   try {
     const res = await fetch(`${API_URL}/v1/dashboard?since=${encodeURIComponent(since)}&tz=${encodeURIComponent(tz)}`, {
       headers: { Authorization: `Bearer ${accessToken}` },

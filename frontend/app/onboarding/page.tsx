@@ -29,7 +29,7 @@ export default function Onboarding() {
               Track your Claude Code usage
             </h1>
             <p className="mt-3 text-[13px] text-muted max-w-md leading-relaxed">
-              Two steps — install the CLI, then just keep coding. Your tokens show up here
+              Two steps: install the CLI, then keep coding. Your tokens show up here
               automatically.{" "}
               <Link
                 href="/data"

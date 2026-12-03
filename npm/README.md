@@ -53,5 +53,5 @@ the package version (`cli-v<version>`), falling back to the latest release. Supp
 macOS (arm64/x64), Linux (arm64/x64), Windows (x64).
 
 Env overrides: `TOKENMOTH_DIST_BASE` (download base serving `<base>/<artifact>`, e.g. a mirror), `TOKENMOTH_SKIP_DOWNLOAD=1`
-(skip the fetch, e.g. in CI). Extraction uses the system `tar` (present on macOS,
-Linux, and Windows 10+).
+(skip the fetch, e.g. in CI). Extraction uses the system `tar`, which every supported
+platform ships (Windows since version 10).

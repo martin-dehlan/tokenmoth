@@ -41,7 +41,7 @@ export default function CostAnatomy({
       label: "conversation context",
       tokens: growthShare,
       color: "var(--chart-2)",
-      hint: "files, tool results, chat — re-read each call",
+      hint: "files, tool results and chat, re-read each call",
     },
     {
       label: "output",

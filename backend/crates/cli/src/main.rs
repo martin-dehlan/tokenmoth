@@ -32,7 +32,7 @@ const DEFAULT_API: &str = "https://api.tokenmoth.com";
 const EVENTS: [&str; 2] = ["Stop", "SessionEnd"];
 
 #[derive(Parser)]
-#[command(name = "tokenmoth", version, about = "tokenmoth — Claude Code token & cost tracker")]
+#[command(name = "tokenmoth", version, about = "tokenmoth: Claude Code token & cost tracker")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,

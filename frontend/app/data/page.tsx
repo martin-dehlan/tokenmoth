@@ -3,7 +3,7 @@ import Link from "next/link";
 import MothLogo from "@/components/MothLogo";
 
 export const metadata: Metadata = {
-  title: "What leaves your machine — TokenMoth",
+  title: "What leaves your machine | TokenMoth",
   description:
     "Exactly what the TokenMoth CLI sends, what never leaves your machine, and how to self-host.",
   robots: { index: true, follow: true },
@@ -12,18 +12,18 @@ export const metadata: Metadata = {
 // Single source of truth for this page: telemetry_body() in
 // backend/crates/cli/src/main.rs. If a field is added there, add it here.
 const SENT: { field: string; note: string }[] = [
-  { field: "session id", note: "random id of the Claude Code session — used to de-duplicate" },
-  { field: "repo name", note: "basename only, e.g. \"tokenmoth\" — never the absolute path" },
+  { field: "session id", note: "random id of the Claude Code session, used to de-duplicate" },
+  { field: "repo name", note: "basename only, e.g. \"tokenmoth\", never the absolute path" },
   { field: "model names", note: "which Claude models the session used" },
-  { field: "token counts", note: "input, output, cache read, cache creation — plain integers" },
+  { field: "token counts", note: "input, output, cache read and cache creation, as plain integers" },
   { field: "hook overhead", note: "total + per-hook token cost; includes hook/plugin names" },
   { field: "MCP servers", note: "server names + call counts; no arguments, no results" },
-  { field: "turn series", note: "token counts per turn (downsampled) — powers the session chart" },
+  { field: "turn series", note: "token counts per turn (downsampled), for the session chart" },
   { field: "end time", note: "when the session ended" },
 ];
 
 const NEVER = [
-  "transcript content — prompts, completions, thinking",
+  "transcript content: prompts, completions, thinking",
   "your code, diffs or file contents",
   "file paths, directory names, usernames",
   "git remotes, branches, commit messages",
@@ -64,7 +64,7 @@ export default function DataPage() {
             <p className="mt-3 text-[13px] text-muted max-w-lg leading-relaxed">
               The TokenMoth CLI parses your Claude Code session transcripts <em>locally</em> and
               sends one aggregated usage summary per session. The transcript itself never leaves
-              your machine. This page lists every field — it&apos;s the dev-readable version of the{" "}
+              your machine. This page lists every field. It&apos;s the dev-readable version of the{" "}
               <Link href="/en/datenschutz" className="underline hover:text-ink">
                 privacy policy
               </Link>
@@ -72,7 +72,7 @@ export default function DataPage() {
             </p>
           </Section>
 
-          <Section label="sent — one summary per session">
+          <Section label="sent: one summary per session">
             <table className="w-full text-[13px] leading-relaxed">
               <tbody>
                 {SENT.map((r) => (
@@ -89,7 +89,7 @@ export default function DataPage() {
 
           <Section label="verify it yourself">
             <p className="text-[13px] text-muted leading-relaxed max-w-lg">
-              Don&apos;t take our word for it — print the exact payload for your most recent
+              Don&apos;t take our word for it. Print the exact payload for your most recent
               session. No key needed, nothing is sent:
             </p>
             <pre className="mt-3 font-mono text-[12px] leading-[1.7] text-ink whitespace-pre-wrap break-all border border-line rounded-btn bg-canvas px-4 py-3 m-0 shadow-track">
@@ -120,13 +120,13 @@ export default function DataPage() {
 
           <Section label="the honest caveat">
             <p className="text-[13px] text-muted leading-relaxed max-w-lg">
-              A repo <em>basename</em>, hook or MCP server name can itself be sensitive — for
+              A repo <em>basename</em>, hook or MCP server name can itself be sensitive, for
               example when a folder is named after a client. If that applies to you, rename the
               folder, or skip our servers entirely:
             </p>
           </Section>
 
-          <Section label="self-host — the zero-trust option">
+          <Section label="self-host: the zero-trust option">
             <p className="text-[13px] text-muted leading-relaxed max-w-lg">
               The whole stack (API + Postgres) runs locally with <span className="font-mono text-[12px]">docker compose up</span>,
               and the CLI points anywhere:

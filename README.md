@@ -13,10 +13,10 @@ and a clean light/dark Next.js dashboard.
 
 <p align="center">
   <a href="./docs/demo/tokenmoth-demo.mp4">
-    <img src="./docs/demo/tokenmoth-demo.gif" alt="TokenMoth product tour — dashboard, per-repo drill-down and per-session cost anatomy" width="760">
+    <img src="./docs/demo/tokenmoth-demo.gif" alt="TokenMoth product tour: the dashboard, one repo in detail and the cost anatomy of a session" width="760">
   </a>
   <br>
-  <em>The dashboard on demo data — <a href="./docs/demo/tokenmoth-demo.mp4">watch the MP4</a>. Built with <a href="./scripts/README.md"><code>scripts/record-demo.mjs</code></a>.</em>
+  <em>The dashboard on demo data. <a href="./docs/demo/tokenmoth-demo.mp4">Watch the MP4</a>. Built with <a href="./scripts/README.md"><code>scripts/record-demo.mjs</code></a>.</em>
 </p>
 
 > ⚠️ Read [`AUDIT.md`](./AUDIT.md) first. Claude Code hook payloads do **not** carry

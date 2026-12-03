@@ -46,7 +46,7 @@ export default function Optimizer({
       {showMcp && (
         <section>
           <Head
-            label="MCP servers — loaded vs called"
+            label="MCP servers: loaded vs called"
             hint={avgBaselineTokens > 0 ? `baseline ${fmtTokens(avgBaselineTokens)} / call` : undefined}
           />
 
@@ -95,7 +95,7 @@ export default function Optimizer({
                 className="text-left text-[11px] leading-relaxed"
               >
                 <span className="text-warn">{dead.length} never called</span>
-                <span className="text-faint"> — schemas reload every session. Drop them.</span>
+                <span className="text-faint">. Their schemas reload every session. Drop them.</span>
                 <span className="ml-1.5 text-[10px] uppercase tracking-label text-muted hover:text-ink">
                   {showDead ? "hide" : "show"}
                 </span>
@@ -143,7 +143,7 @@ export default function Optimizer({
             <Toggle expanded={allHooks} onClick={() => setAllHooks((v) => !v)} />
           )}
           <p className="mt-2.5 text-[10px] text-faint leading-relaxed">
-            Injected context per hook, projected to a month at this window&apos;s pace — usually a
+            Injected context per hook, projected to a month at this window&apos;s pace, usually a
             fraction of total usage. The big levers are dead MCP servers and session length.
           </p>
         </section>

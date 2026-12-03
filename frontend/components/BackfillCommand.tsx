@@ -50,12 +50,12 @@ export default function BackfillCommand({
       </div>
       {copyFailed && (
         <p className="text-[10px] text-faint leading-relaxed" role="alert">
-          Couldn&apos;t copy automatically — select the command above and press{" "}
+          Couldn&apos;t copy automatically. Select the command above and press{" "}
           <kbd className="font-mono">⌘/Ctrl + C</kbd>.
         </p>
       )}
       <p className="text-[10px] text-faint leading-relaxed max-w-md">
-        Run it on each machine you use Claude Code on — sessions are unique per machine, so totals
+        Run it on each machine you use Claude Code on. Sessions are unique per machine, so totals
         add up without double-counting.
       </p>
     </div>

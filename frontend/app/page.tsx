@@ -64,7 +64,7 @@ export default async function Dashboard(
               Your usage data couldn&apos;t be loaded right now{error ? ` (${error})` : ""}.
             </p>
             <p className="text-[12px] text-muted mb-5">
-              Your data is safe — this is just a connection problem. Try reloading in a moment.
+              Your data is safe. This is a connection problem. Try reloading in a moment.
             </p>
             <a href={`/?since=${encodeURIComponent(since)}`} className="btn btn-accent">
               Retry
@@ -96,7 +96,7 @@ export default async function Dashboard(
         {!live && (
           <div className="mt-5 text-[11px] text-warn flex items-center gap-2">
             <span className="h-1.5 w-1.5 rounded-full bg-warn inline-block" />
-            demo mode — these are sample numbers, not your usage. sign in and install the CLI to
+            demo mode: these are sample numbers, not your usage. sign in and install the CLI to
             see live data.
           </div>
         )}
