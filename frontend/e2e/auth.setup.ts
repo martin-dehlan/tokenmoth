@@ -64,7 +64,12 @@ for (const account of Object.keys(ACCOUNTS) as Account[]) {
     const page = await context.newPage();
     if (env.bypassSecret) {
       // Protected preview: the bypass cookie lands in the saved state.
-      await page.goto(`/?x-vercel-protection-bypass=${env.bypassSecret}&x-vercel-set-bypass-cookie=true`);
+      // Headers, not the query string: a URL ends up in failure call logs.
+      const r = await context.request.get("/", {
+        headers: { "x-vercel-protection-bypass": env.bypassSecret, "x-vercel-set-bypass-cookie": "true" },
+        maxRedirects: 0,
+      });
+      expect(r.status(), "bypass cookie").toBeLessThan(400);
     }
     await page.goto("/");
     // Signed in: the dashboard, not the login page, and the account's own repo.

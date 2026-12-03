@@ -2,7 +2,7 @@
 // the merged one, unmerge", plus the expired session, the boundary between two
 // accounts, signed-out redirects and phone width. One test per card row.
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "@playwright/test";
 import { authFile, env, tokenFile } from "./env";
 import { fmt, total } from "./seed";
 
@@ -34,15 +34,17 @@ const alerts = (page: Page) => page.locator('[role="alert"]:not(#__next-route-an
 const row = (page: Page, repo: string) => page.locator(`a[href="/repo/${repo}"]`).first();
 
 // Console errors and uncaught page errors fail the test they happen in.
-test.beforeEach(async ({ page }, info) => {
-  const errors: string[] = [];
-  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-  page.on("pageerror", (e) => errors.push(e.message));
-  (info as unknown as { _errors: string[] })._errors = errors;
-});
-test.afterEach(async ({}, info) => {
-  const errors = (info as unknown as { _errors: string[] })._errors ?? [];
-  expect.soft(errors, "console errors").toEqual([]);
+const test = base.extend<{ consoleErrors: string[] }>({
+  consoleErrors: [
+    async ({ page }, use) => {
+      const errors: string[] = [];
+      page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+      page.on("pageerror", (e) => errors.push(e.message));
+      await use(errors);
+      expect.soft(errors, "console errors").toEqual([]);
+    },
+    { auto: true },
+  ],
 });
 
 test.describe("account A", () => {
@@ -131,6 +133,37 @@ test.describe("account A", () => {
   });
 });
 
+test.describe("account A, fresh session", () => {
+  test.use({ storageState: authFile("a") });
+
+  test("G7 · a session that just ended renders without a hydration error", async ({ page }) => {
+    // relativeTime() shows seconds under a minute: server and browser render
+    // different text unless the live time is exempt (fix 6cd7385). The
+    // consoleErrors fixture fails this row on React error #418.
+    const keyRes = await fetch(`${env.apiUrl}/v1/keys`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens().a}`, "content-type": "application/json" },
+      body: JSON.stringify({ label: "e2e fresh" }),
+    });
+    const { key } = (await keyRes.json()) as { key: string };
+    const r = await fetch(`${env.apiUrl}/v1/telemetry`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ session_id: `e2e-fresh-${Date.now()}`, project_path: "e2e-gamma", repo: "e2e-gamma", input_tokens: 1 }),
+    });
+    expect(r.status).toBeLessThan(300);
+    // Hydrate well over a second after the server render, so the seconds differ.
+    await page.route("**/_next/static/chunks/**", async (route) => {
+      await new Promise((ok) => setTimeout(ok, 1500));
+      await route.continue();
+    });
+    await page.goto("/");
+    await expect(row(page, "e2e-gamma")).toContainText(/\d+s ago/);
+    await page.waitForLoadState("networkidle");
+    await shot(page, "1-fresh.png");
+  });
+});
+
 test.describe("account B", () => {
   test.use({ storageState: authFile("b") });
 
@@ -160,7 +193,12 @@ test.describe("account B", () => {
     expect.soft(await groupsOf(a), "A's group survives").toEqual([{ group: "e2e-alpha", members: ["e2e-beta"] }]);
 
     // A's repo page shows B nothing of A's.
-    await page.goto("/repo/e2e-alpha");
+    const res = await page.goto("/repo/e2e-alpha");
+    expect.soft(res?.status(), "B opens A's repo page").toBe(200);
+    // Terminal state first: the page has rendered (not the loading skeleton).
+    await expect(page.getByText("/e2e-alpha")).toBeVisible();
+    await expect(page.getByText("token breakdown", { exact: false })).toBeVisible();
+    await expect.soft(page.getByText(fmt(total("e2e-alpha")))).toHaveCount(0);
     await expect.soft(page.getByText("grouped · 1 repo")).toHaveCount(0);
     await expect.soft(page.locator('a[href="/repo/e2e-beta"]')).toHaveCount(0);
     await shot(page, "2-b-on-a-repo.png");
@@ -175,6 +213,7 @@ test.describe("signed out", () => {
   test("G6 · gated pages and routes send a signed-out visitor to sign-in", async ({ page }) => {
     // "/" is the public landing page; it never shows a dashboard signed out.
     await page.goto("/");
+    await expect(page.locator('a[href="/login"]').first()).toBeVisible();
     await expect.soft(page.locator('a[href^="/repo/"]')).toHaveCount(0);
     await shot(page, "0-landing.png");
     for (const path of ["/repo/e2e-alpha", "/settings", "/api/repo-groups"]) {

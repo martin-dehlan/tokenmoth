@@ -46,7 +46,7 @@ export const env = {
 };
 
 // Production: the site, its API and the Supabase project behind it.
-const PRODUCTION = [/(^|\.)tokenmoth\.com$/i, /^htrizluzxopbizyrfwhg\.supabase\.co$/i];
+const PRODUCTION = [/(^|\.)tokenmoth\.com$/i, /^htrizluzxopbizyrfwhg\.supabase\.co$/i, /\.onrender\.com$/i];
 
 export function assertNotProduction() {
   const urls = { E2E_BASE_URL: BASE_URL, E2E_SUPABASE_URL: env.supabaseUrl, E2E_API_URL: env.apiUrl };
@@ -58,6 +58,26 @@ export function assertNotProduction() {
   }
   if (env.databaseUrl && /htrizluzxopbizyrfwhg|pooler\.supabase\.com/i.test(env.databaseUrl)) {
     throw new Error("e2e: E2E_DATABASE_URL points at a hosted Supabase database; local runs use the local stack");
+  }
+}
+
+const PROD_VALUE = /tokenmoth\.com|htrizluzxopbizyrfwhg|onrender\.com/i;
+
+/**
+ * Local mode: `next build` / `next start` load these files and fill every name
+ * the run leaves unset. Refuse a file that names production, and a name the
+ * run does not set itself (it would come from the file).
+ */
+export function assertAppEnvFiles(setByRun: string[]) {
+  for (const f of [".env", ".env.local", ".env.production", ".env.production.local"]) {
+    const p = join(ROOT, f);
+    if (!existsSync(p)) continue;
+    for (const line of readFileSync(p, "utf8").split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:export\s+)?([A-Za-z0-9_]+)\s*=\s*(.*)$/);
+      if (!m || line.trimStart().startsWith("#")) continue;
+      if (PROD_VALUE.test(m[2])) throw new Error(`e2e: frontend/${f} sets ${m[1]} to a production value; move it out for local runs`);
+      if (!setByRun.includes(m[1])) throw new Error(`e2e: frontend/${f} sets ${m[1]}, which the run does not override; add it to appEnv in playwright.config.ts`);
+    }
   }
 }
 

@@ -3,7 +3,7 @@
 // or, without E2E_BASE_URL, a local build on :3100 with the local API and the
 // local Supabase from e2e/supabase. See e2e/README.md.
 import { defineConfig, devices } from "@playwright/test";
-import { BASE_URL, LOCAL, assertNotProduction, env } from "./e2e/env";
+import { BASE_URL, LOCAL, assertAppEnvFiles, assertNotProduction, env } from "./e2e/env";
 
 assertNotProduction();
 
@@ -20,6 +20,7 @@ const appEnv = {
   NEXT_PUBLIC_POSTHOG_HOST: "",
   NEXT_TELEMETRY_DISABLED: "1",
 };
+if (LOCAL) assertAppEnvFiles(Object.keys(appEnv));
 const apiEnv = {
   DATABASE_URL: env.databaseUrl,
   SUPABASE_URL: env.supabaseUrl,

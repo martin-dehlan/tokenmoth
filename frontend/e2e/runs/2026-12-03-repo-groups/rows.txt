@@ -1,0 +1,8 @@
+PASS  G1 · merge two repos into one row
+PASS  G2 · unmerge all brings both rows back
+PASS  G3 · merge with an expired session says so and changes nothing
+PASS  G4 · phone width has no horizontal scroll
+PASS  G7 · a session that just ended renders without a hydration error
+PASS  G5 · another account never sees or changes A's groups
+PASS  G6 · gated pages and routes send a signed-out visitor to sign-in
+RUN   passed
