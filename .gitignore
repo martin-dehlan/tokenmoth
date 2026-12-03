@@ -17,6 +17,7 @@ target/
 !.env.example
 !.env.ci.example
 !.env.tools.example
+!.env.e2e.example
 *.p8
 *.p12
 *.pem
@@ -54,3 +55,8 @@ yarn-error.log*
 
 # Vercel CLI link
 .vercel
+
+# Playwright e2e: saved sessions, traces and reports hold session cookies
+frontend/e2e/.auth/
+frontend/test-results/
+frontend/playwright-report/
