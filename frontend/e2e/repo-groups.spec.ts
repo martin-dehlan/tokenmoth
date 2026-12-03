@@ -23,6 +23,16 @@ async function clearGroups(token: string) {
 }
 
 async function shot(page: Page, name: string) {
+  // Evidence shows the rendered page, never the loading skeleton (app/loading.tsx).
+  await expect(page.locator(".animate-pulse")).toHaveCount(0);
+  // Reveal-on-scroll parts (repo gauges) start only in view: scroll through once.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.waitForTimeout(100);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  // ...and after entrance animations (gauges, chart) have finished.
+  await page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity),
+  );
   const path = test.info().outputPath(name);
   await page.screenshot({ path, fullPage: true });
   await test.info().attach(name, { path, contentType: "image/png" });
@@ -54,6 +64,8 @@ test.describe("account A", () => {
   test("G1 · merge two repos into one row", async ({ page }) => {
     await page.goto("/");
     // Positive control: both repos are their own rows with their own totals.
+    await expect(row(page, "e2e-alpha")).toBeVisible();
+    await expect(row(page, "e2e-beta")).toBeVisible();
     await expect(row(page, "e2e-alpha")).toContainText(fmt(total("e2e-alpha")));
     await expect(row(page, "e2e-beta")).toContainText(fmt(total("e2e-beta")));
     await shot(page, "1-before.png");
@@ -98,6 +110,8 @@ test.describe("account A", () => {
     expect.soft((await del).status(), "DELETE /api/repo-groups/e2e-alpha").toBe(204);
 
     await expect(page).toHaveURL(/\/$/);
+    await expect(row(page, "e2e-alpha")).toBeVisible();
+    await expect(row(page, "e2e-beta")).toBeVisible();
     await expect.soft(row(page, "e2e-alpha")).toContainText(fmt(total("e2e-alpha")));
     await expect.soft(row(page, "e2e-beta")).toContainText(fmt(total("e2e-beta")));
     await expect.soft(row(page, "e2e-alpha")).not.toContainText("grouped");
@@ -128,7 +142,7 @@ test.describe("account A", () => {
       await expect(page.getByText("e2e-alpha").first()).toBeVisible();
       const [sw, iw] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
       expect.soft(sw, `${path} scrollWidth`).toBeLessThanOrEqual(iw);
-      await shot(page, `phone${path.replace(/\W+/g, "-")}.png`);
+      await shot(page, path === "/" ? "phone-dashboard.png" : `phone${path.replace(/\W+/g, "-")}.png`);
     }
   });
 });
@@ -145,6 +159,7 @@ test.describe("account A, fresh session", () => {
       headers: { authorization: `Bearer ${tokens().a}`, "content-type": "application/json" },
       body: JSON.stringify({ label: "e2e fresh" }),
     });
+    expect(keyRes.status, "POST /v1/keys").toBe(201);
     const { key } = (await keyRes.json()) as { key: string };
     const r = await fetch(`${env.apiUrl}/v1/telemetry`, {
       method: "POST",
@@ -158,6 +173,7 @@ test.describe("account A, fresh session", () => {
       await route.continue();
     });
     await page.goto("/");
+    await expect(row(page, "e2e-gamma")).toBeVisible();
     await expect(row(page, "e2e-gamma")).toContainText(/\d+s ago/);
     await page.waitForLoadState("networkidle");
     await shot(page, "1-fresh.png");

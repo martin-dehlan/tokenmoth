@@ -1,8 +1,21 @@
 PASS  G1 · merge two repos into one row
+    G1-1-before.jpg
+    G1-2-merged.jpg
+    G1-3-member-page.jpg
 PASS  G2 · unmerge all brings both rows back
+    G2-1-group-page.jpg
+    G2-2-unmerged.jpg
 PASS  G3 · merge with an expired session says so and changes nothing
+    G3-1-expired.jpg
 PASS  G4 · phone width has no horizontal scroll
+    G4-phone-dashboard.jpg
+    G4-phone-repo-e2e-alpha.jpg
 PASS  G7 · a session that just ended renders without a hydration error
+    G7-1-fresh.jpg
 PASS  G5 · another account never sees or changes A's groups
+    G5-1-b-dashboard.jpg
+    G5-2-b-on-a-repo.jpg
 PASS  G6 · gated pages and routes send a signed-out visitor to sign-in
+    G6-0-landing.jpg
+    G6-1-login.jpg
 RUN   passed

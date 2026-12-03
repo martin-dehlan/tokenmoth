@@ -41,10 +41,20 @@ the real ingest path (`POST /v1/keys`, then `POST /v1/telemetry`).
 ## Never production
 
 `env.ts` refuses to start when `E2E_BASE_URL`, `E2E_SUPABASE_URL` or
-`E2E_API_URL` names tokenmoth.com or the production Supabase project, or when
-`E2E_DATABASE_URL` is a hosted Supabase database. `playwright.config.ts` sets
-every env value the local app and API read, so nothing falls back to a
-production value.
+`E2E_API_URL` names tokenmoth.com, an onrender.com host or the production
+Supabase project, or when `E2E_DATABASE_URL` is a hosted Supabase database. In
+local mode it also refuses a frontend env file that `next build` would load
+(`.env`, `.env.local`, `.env.production*`) when it names production or sets a
+name the run does not override. `playwright.config.ts` sets every env value the
+local app and API read, so nothing falls back to a production value.
+
+## Evidence for an owner card
+
+`node e2e/package-run.mjs <label>` copies the last run's step screenshots
+(JPEG) and `rows.txt` to `e2e/runs/<date>-<label>/`, which is committed. Every
+screenshot waits until no loading skeleton is on screen. Only screenshots of
+the e2e accounts belong there: never `test-results/`, traces or the HTML
+report, which hold session cookies.
 
 A run against a preview (`E2E_BASE_URL` in `.env.e2e`) needs a preview built
 against a non-production Supabase project and a non-production API; production's
