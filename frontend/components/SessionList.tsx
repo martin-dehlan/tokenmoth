@@ -110,7 +110,9 @@ export default function SessionList({
                 >
                   overhead ~{pct}% · {fmtTokens(s.hookOverheadTokens)}
                 </span>
-                <span className="text-faint tabular-nums sm:w-16 sm:text-right">{relativeTime(s.endedAt)}</span>
+                <span className="text-faint tabular-nums sm:w-16 sm:text-right" suppressHydrationWarning>
+                  {relativeTime(s.endedAt)}
+                </span>
               </div>
             </div>
             {hooks.length > 0 && (

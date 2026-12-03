@@ -29,7 +29,9 @@ export default function RepoBreaker({
         </div>
         <div className="text-[10px] italic text-faint truncate">
           {groupSize ? `grouped · ${groupSize} merged · ` : ""}
-          {repo.sessions} sessions · {relativeTime(repo.lastActive)}
+          {repo.sessions} sessions ·{" "}
+          {/* Live time: the server and the browser render it seconds apart. */}
+          <span suppressHydrationWarning>{relativeTime(repo.lastActive)}</span>
         </div>
       </div>
 
