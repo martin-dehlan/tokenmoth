@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# skills@a6aeaf3 (managed by skills/sync.sh, edit it there)
+# skills@c6f9609 (managed by skills/sync.sh, edit it there)
 # PreToolUse (Bash, if Bash(gh *)): block `gh pr create` (and `gh pr new`, `gh -R o/r pr create`,
 # `gh pr -R o/r create`) until pr-reviewer has reviewed the commit that becomes the PR.
 #
 # Which commit: `--head <branch>` if given; else HEAD of the last `cd <dir>` before
 # `gh pr create` in the command (a worktree); else HEAD of the working directory.
 # Markers live in the common git dir, one file per reviewed commit, so the main checkout and
-# every worktree see the same ones. The reviewer writes them:
-#   d="$(git rev-parse --path-format=absolute --git-common-dir)/pr-reviews"; mkdir -p "$d"; touch "$d/$(git rev-parse HEAD)"
+# every worktree see the same ones: <git-common-dir>/pr-reviews/<sha>. The reviewer writes them
+# through `pr_review.sh finish` (scripts/ of the skills repo) when no [blocker] is open and the
+# working tree is clean.
 # The user can override for one call with SKIP_PR_REVIEW=1 directly in front of the gh command.
 input=$(cat)
 # Cheap filter first: the settings run this hook for every gh command (if: Bash(gh *)). Loose on

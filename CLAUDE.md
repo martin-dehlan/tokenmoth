@@ -123,6 +123,11 @@ line when it lands; delete the section when empty.
 - ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
 - PostHog person deletion when an account is deleted (`frontend/app/api/account/route.ts`).
 - A component library (`components/ui/`, shadcn).
+- Env guard `scripts/check_env.py` (skills#322): the synced pre-commit hook runs it from the
+  repo root, which has no `package.json` (the app is `frontend/`), so it would block every commit.
+  Left out of the sync; `sync.sh --check` reports it `MISSING` until skills#322 lands.
+- Test cards in the repo: `scripts/check_test_card.mjs` is synced but not in CI, because owner
+  cards live in issue and PR comments, not in files.
 
 ## Helpers
 

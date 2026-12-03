@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@a6aeaf3 (managed by skills/sync.sh, edit it there)
+# skills@c6f9609 (managed by skills/sync.sh, edit it there)
 # Pre-commit hook: block the commit if staged changes contain a secret.
 # Installed by `bash scripts/install-git-hooks.sh`.
 set -euo pipefail
@@ -34,4 +34,23 @@ elif [ "$code" != 0 ]; then
   echo "Commit blocked: gitleaks could not run (exit $code), so nothing was scanned." >&2
   echo "  Its message is above; a usual cause is a missing or broken $config." >&2
   exit 1
+fi
+
+# Env guard (git-workflow, Env files): no secret in a client value, none in a file a script wrote.
+# It reads git-ignored files, which gitleaks never sees. Skipped where the app has no copy yet.
+guard_dir="${app:-$root}"
+if [ -f "$guard_dir/scripts/check_env.py" ]; then
+  py=python3; case "$(command -v python3)" in ""|*/WindowsApps/*) py=python ;; esac   # Windows: python3 is a Store stub
+  if ! "$py" -c 'import sys; sys.exit(sys.version_info[0] < 3)' >/dev/null 2>&1; then
+    echo "Env guard skipped: no Python 3 found (CI runs it). Install Python 3 to run it here." >&2
+  else
+    guard=0; (cd "$guard_dir" && "$py" scripts/check_env.py >&2) || guard=$?
+    if [ "$guard" = 1 ]; then
+      echo "Commit blocked by the env guard above (values are not shown)." >&2
+      exit 1
+    elif [ "$guard" != 0 ]; then
+      echo "Commit blocked: the env guard could not run (exit $guard); its message is above." >&2
+      exit 1
+    fi
+  fi
 fi

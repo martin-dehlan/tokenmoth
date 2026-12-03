@@ -67,7 +67,7 @@ export default defineConfig({
           stderr: "pipe",
         },
         {
-          command: "npx next build && npx next start -H 127.0.0.1 -p 3100",
+          command: "npm run build && npx next start -H 127.0.0.1 -p 3100",
           url: BASE_URL,
           env: appEnv,
           timeout: 600_000,
