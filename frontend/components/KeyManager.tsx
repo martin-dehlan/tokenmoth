@@ -129,7 +129,7 @@ export default function KeyManager() {
             {`$ ${setupCmd.replace("\n", "\n$ ")}`}
           </pre>
           <div className="text-[10px] uppercase tracking-label text-muted pt-2">
-            optional: import this machine&apos;s past sessions:
+            import this machine&apos;s past sessions (optional):
           </div>
           <BackfillCommand apiUrl={SETUP_API_URL} method="npm" />
         </div>
@@ -156,7 +156,7 @@ export default function KeyManager() {
             ))}
             {active.length === 0 && (
               <div className="py-6 text-[12px] text-faint">
-                no active keys yet, create one above
+                no active keys. Create one above
               </div>
             )}
 

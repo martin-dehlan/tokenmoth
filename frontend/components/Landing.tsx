@@ -137,7 +137,7 @@ export default function Landing() {
             >
               <span aria-hidden>🔒</span>
               <span className="underline decoration-dotted underline-offset-2">
-                transcripts stay local. See exactly what&apos;s sent
+                transcripts stay local: see exactly what&apos;s sent
               </span>
             </Link>
 

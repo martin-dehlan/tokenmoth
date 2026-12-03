@@ -156,7 +156,7 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
                           ? "bg-danger/10 text-danger border-danger/60 font-medium"
                           : "text-muted border-hair"
                       }`}
-                      title={dead ? "loaded but never called this session, drop it" : undefined}
+                      title={dead ? "loaded but never called this session: drop it" : undefined}
                     >
                       {m}
                       {hasAnatomy && (

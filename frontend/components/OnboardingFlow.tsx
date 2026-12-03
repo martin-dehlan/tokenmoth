@@ -205,7 +205,7 @@ export default function OnboardingFlow() {
                 {copied ? "copied ✓" : "copy command"}
               </button>
               <span className="text-[10px] text-faint">
-                your transcripts stay local, only token counts are sent
+                your transcripts stay local; only token counts are sent
               </span>
             </div>
             {copyFailed && (
