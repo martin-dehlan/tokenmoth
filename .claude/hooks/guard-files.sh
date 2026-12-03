@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@a6aeaf3 (managed by skills/sync.sh, edit it there)
+# skills@c6f9609 (managed by skills/sync.sh, edit it there)
 # PreToolUse (Edit|Write|MultiEdit): refuse edits to generated files and to the secret files
 # templates/secrets/gitignore-secrets.txt keeps out of git (env files, signing keys, service
 # accounts). Reads the tool call JSON on stdin; prints a deny decision with the reason, or
@@ -23,7 +23,7 @@ case "$p" in
   *.g.dart|*.freezed.dart|*.gr.dart)
     deny "Generated file. Change the source (@riverpod, @freezed, Drift table) and run: dart run build_runner build" ;;
   *.example) ;;
-  */.env|*/.env.*|*/.envrc|*/*.env)
+  */.env|*/.env.*|*/.envrc|*/*.env|*/.dev.vars|*/.dev.vars.*)
     deny "Real env file (git-ignored, holds secrets). Edit the .example file; the user fills the real one." ;;
   *.jks|*.keystore|*/android/key.properties|*.p8|*.p12|*.pem|*.key|*.mobileprovision|\
   */service-account*.json|*/serviceAccount*.json|*-service-account.json)

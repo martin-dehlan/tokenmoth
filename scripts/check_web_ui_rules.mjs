@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// skills@a6aeaf3 (managed by skills/sync.sh, edit it there)
+// skills@c6f9609 (managed by skills/sync.sh, edit it there)
 // check_web_ui_rules.mjs: fail when lines ADDED since <base> break the lean web UI rules.
 // Existing code never blocks a PR; only new lines are checked.
 //
@@ -8,7 +8,8 @@
 //         node scripts/check_web_ui_rules.mjs --all        every line of every file (audit)
 // The app root is the nearest folder with package.json, searched upwards from the --file path, or
 // from the current directory (up to the git root).
-// Exit:   0 clean, 1 violations, 2 cannot run (unknown option, base ref missing, not a git repo)
+// Exit:   0 clean, 1 violations, 2 cannot run (unknown option, base ref missing, no merge base
+//         (shallow clone), not a git repo)
 // Scope:  .tsx/.jsx and .ts/.js (cva variant files) under the app root; components/ui/ (generated
 //         by shadcn), scripts/, *.config.* and build output are skipped.
 // Class rules read string literals only: a class name in a comment or in visible copy is not one.
@@ -20,8 +21,10 @@
 // `grid-cols-[1fr_auto]`, `bg-[red]`, `[color:red]`; a value that reads a token, `w-[var(--x)]`,
 // passes), gradients, blur, shadows above shadow-sm, `dark:` overrides.
 // Rules (JSX): a color, border color or shadow in an inline `style={{ }}`; an icon-size button
-// without aria-label / aria-labelledby / title / an sr-only child (a `{...props}` spread may carry
-// the label and passes).
+// without aria-label / aria-labelledby / title / an sr-only child, its own or those of the tag
+// whose `render={<Button />}` it is (a `{...props}` spread may carry the label and passes); a
+// Base UI group label (`DropdownMenuLabel`, `SelectLabel`, `Menu.GroupLabel`) inside its popup
+// without its group: Base UI throws when the menu opens (see groupLabelOffsets).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -69,7 +72,8 @@ const inScope = (r) => /\.(tsx|jsx|ts|js|mts|mjs)$/.test(r) && !/\.d\.m?ts$|(^|\
 
 // palette names: tailwindcss theme.css (--color-*)
 const PALETTE = "red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone|mauve|olive|mist|taupe";
-const UTIL = "bg|text|border|ring|outline|fill|stroke|from|via|to|divide|decoration|shadow|accent|caret|placeholder";
+// side borders (border-b-, border-s-) and offset/inset/drop/text variants carry a color too
+const UTIL = "bg|text|border(?:-[trblxyse])?|(?:inset-)?ring|ring-offset|outline|fill|stroke|from|via|to|divide|decoration|(?:inset-|drop-|text-)?shadow|accent|caret|placeholder";
 const RULES = [
   [new RegExp(`(?<![\\w-])(?:[a-z0-9-]+:)*(${UTIL})-(${PALETTE})-\\d{2,3}\\b`), "palette color; use a token (bg-primary, text-success, text-muted-foreground)"],
   [new RegExp(`(?<![\\w-])(?:[a-z0-9-]+:)*(${UTIL})-(black|white)(?![\\w-])`), "black/white; use a token (bg-background, text-foreground, bg-overlay)"],
@@ -78,8 +82,9 @@ const RULES = [
   [/(?<![\w-])dark:[a-z[]/, "dark: override; redefine the token under .dark instead"],
   [/(?<![\w-])(?:drop-|text-)?shadow-(md|lg|xl|2xl|\[)/, "shadow above shadow-sm in a feature component (overlays get theirs from components/ui)"],
 ];
-// util-[value] not followed by ":" (that is a variant: data-[state=open]:), and [property:value]
-const ARBITRARY = /(?<![\w-])-?([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-\[([^\]\s]+)\](?!:)/g;
+// util-[value] not followed by ":" (that is a variant: data-[state=open]:, also named:
+// group-data-[state=open]/collapsible:), and [property:value]
+const ARBITRARY = /(?<![\w-])-?([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-\[([^\]\s]+)\](?!(?:\/[\w-]+)?:)/g;
 const ARB_PROP = /(?<![\w-])\[(color|background|background-color|background-image|border|border-color|outline-color|fill|stroke|box-shadow|text-shadow|caret-color|accent-color|text-decoration-color|font-size|filter|backdrop-filter):([^\]\s]+)\](?!:)/g;
 const TOKEN_REF = /var\(--|^--/;
 const COLOR_VALUE = /^(#[0-9a-f]{3,8}$|(rgb|hsl|hwb|lab|lch|oklab|oklch|color|color-mix)a?\(|color:)/i;
@@ -95,6 +100,10 @@ const ESCAPE = /ui-rules-ok:\s*\S/;
 // Views of a source text, all the same length with newlines kept: `code` has comments blanked,
 // `bare` also has string, template and regex contents blanked, `str` keeps string contents only.
 // Strings end at the line end, templates track ${ } nesting, so a "/*" inside a string is text.
+// A backtick that is copy and not a template start (JSX text: "the ` key") stays code: with `jsx`
+// one that follows no operator, keyword or tag, and in any file one whose template never closes.
+const JSX_FILE = /\.([jt]sx|js)$/;
+const TPL_KEYWORD = /(^|[^\w$.])(return|typeof|case|void|throw|in|of|do|else|yield|await|default|extends|as)$/;
 function scan(src, jsx = false) {
   const code = [], bare = [], str = [];
   const put = (c, k) => { // k: 0 code, 1 delimiter, 2 string content, 3 comment, 4 regex content
@@ -106,11 +115,26 @@ function scan(src, jsx = false) {
   const tpl = []; // brace depth per open ${
   const n = src.length;
   let inTpl = false, last = "";
-  for (let i = 0; i < n; ) {
+  const text = new Set(); // offsets of backticks that are copy
+  let open = null; // the outermost open template: { i, last }
+  const opens = (i) => {
+    if (text.has(i)) return false;
+    if (!jsx || last === "" || /[\w$)\]]/.test(src[i - 1]) || "(,=:[!&|?{;+*%<^~-".includes(last)) return true;
+    const before = src.slice(Math.max(0, i - 200), i).trimEnd();
+    return before.endsWith("=>") || TPL_KEYWORD.test(before);
+  };
+  for (let i = 0; ; ) {
+    if (i >= n) {
+      if (!open || !(inTpl || tpl.length)) break;
+      // never closed: read that backtick as text and scan again from there
+      text.add(open.i); code.length = bare.length = str.length = i = open.i;
+      last = open.last; tpl.length = 0; inTpl = false; open = null;
+      continue;
+    }
     const c = src[i], d = src[i + 1];
     if (inTpl) {
       if (c === "\\" && i + 1 < n) { put(c, 2); put(d, 2); i += 2; }
-      else if (c === "`") { put(c, 1); inTpl = false; last = c; i++; }
+      else if (c === "`") { put(c, 1); inTpl = false; last = c; i++; if (!tpl.length) open = null; }
       else if (c === "$" && d === "{") { put(c, 1); put(d, 1); tpl.push(0); inTpl = false; last = "{"; i += 2; }
       else { put(c, 2); i++; }
       continue;
@@ -132,7 +156,7 @@ function scan(src, jsx = false) {
       last = c;
       continue;
     }
-    if (c === "`") { put(c, 1); inTpl = true; i++; continue; }
+    if (c === "`" && opens(i)) { if (!tpl.length) open = { i, last }; put(c, 1); inTpl = true; i++; continue; }
     if (c === "/" && (last === "" || "(,=:[!&|?{;".includes(last) || /(^|[^\w$.])(return|typeof|case|void|throw|in|of|do|else|yield|await)\s*$/.test(src.slice(Math.max(0, i - 12), i)))) {
       put(c, 1); i++;
       let cls = false;
@@ -176,23 +200,75 @@ function openTag(bare, s) {
 }
 
 // is the icon-size element whose `size=` sits at offset o labelled? Checks its own opening tag
-// (the nearest one that is still open at o), then its children for an sr-only text.
+// (the nearest one that is still open at o), then its children for an sr-only text. An element
+// given as `render={<Button … />}` gets the enclosing tag's props and children (Base UI merges
+// them), so that tag is judged too.
 function iconLabelled(code, bare, o) {
-  for (const m of [...bare.slice(Math.max(0, o - 4000), o).matchAll(/<([A-Z][\w.]*)/g)].reverse()) {
-    const s = Math.max(0, o - 4000) + m.index;
+  const from = Math.max(0, o - 4000);
+  for (const m of [...bare.slice(from, o).matchAll(/<([A-Z][\w.]*)/g)].reverse()) {
+    const s = from + m.index;
     const t = openTag(bare, s);
     if (t.end < o) continue; // an element inside an earlier prop: icon={<Send />}
     if (t.spread || /\baria-label(ledby)?=|\btitle=/.test(t.top)) return true;
-    if (t.self) return false;
-    const rest = code.slice(t.end);
-    const close = rest.indexOf(`</${m[1]}`);
-    return /sr-only/.test(close === -1 ? rest : rest.slice(0, close));
+    if (!t.self) {
+      const rest = code.slice(t.end);
+      const close = rest.indexOf(`</${m[1]}`);
+      if (/sr-only/.test(close === -1 ? rest : rest.slice(0, close))) return true;
+    }
+    if (!/\brender=\{$/.test(bare.slice(from, s).trimEnd())) return false;
   }
   return true;
 }
 
+// Base UI group labels throw outside their group. A label is judged only inside its own family's
+// popup, and fails when the matching group is not open between that popup and the label:
+//   <X>Label    (X = DropdownMenu, ContextMenu, Menubar, any *Menu, Select, Combobox)
+//               popup <X>Content / <X>SubContent, group <X>Group or, for menus, <X>RadioGroup
+//   <Ns>.GroupLabel   popup <Ns>.Popup, group <Ns>.Group or <Ns>.RadioGroup (menus only have one)
+// Menu.RadioGroup provides the group context too (Base UI MenuRadioGroup). A label with no popup
+// of its family above it (a component's root, a subcomponent, SidebarGroupLabel) is not judged.
+// Known false positive: a label inside a self-closing group's `render={...}` callback (the walk sees
+// no open group); escape that line with `ui-rules-ok: <reason>`.
+function labelFamily(name) {
+  let m = name.match(/^(\w*Menu|Menubar|Select|Combobox)Label$/);
+  if (m) return { popups: [`${m[1]}Content`, `${m[1]}SubContent`], groups: [`${m[1]}Group`, `${m[1]}RadioGroup`] };
+  m = name.match(/^([\w.]+)\.GroupLabel$/);
+  if (m) return { popups: [`${m[1]}.Popup`], groups: [`${m[1]}.Group`, `${m[1]}.RadioGroup`] };
+  return null;
+}
+// Walks the JSX tags of `bare` with a stack of open elements. A `<` right after an identifier, `)`
+// or `]` (but not after `return`) is a type argument or a comparison, not a tag; `<T extends X>`
+// and `<T,>` are generic parameters; a bare `<` with no name is a tag only as a fragment `<>`.
+function groupLabelOffsets(bare) {
+  const out = [], stack = [];
+  for (const m of bare.matchAll(/<(\/?)([A-Za-z][\w.]*)?(?=[\s/>,])/g)) {
+    const [, closing, name = ""] = m;
+    const after = bare.slice(m.index + m[0].length, m.index + m[0].length + 12);
+    if (!name && !after.startsWith(">")) continue;          // `a < b`, `x <= y`
+    if (!closing && name) {
+      const before = bare.slice(Math.max(0, m.index - 12), m.index);
+      if (!/(^|[^\w$.)\]])\s*$|(^|[^\w$.])return\s*$/.test(before)) continue;
+      if (/^\s*,|^\s+extends\b/.test(after)) continue;      // generic parameters
+    }
+    if (closing) {
+      const k = stack.lastIndexOf(name);
+      if (k !== -1) stack.length = k;
+      continue;
+    }
+    const fam = labelFamily(name);
+    if (fam) {
+      let p = stack.length - 1;
+      while (p >= 0 && !fam.popups.includes(stack[p])) p--;
+      if (p >= 0 && !stack.slice(p + 1).some((e) => fam.groups.includes(e))) out.push(m.index);
+    }
+    const t = openTag(bare, m.index);
+    if (!t.self) stack.push(name);
+  }
+  return out;
+}
+
 function check(r, raw, only) {
-  const { code, bare, str } = scan(raw, true);
+  const { code, bare, str } = scan(raw, JSX_FILE.test(r));
   const L = raw.split(/\r?\n/), S = str.split(/\r?\n/);
   const starts = [0];
   for (let i = 0; i < raw.length; i++) if (raw[i] === "\n") starts.push(i + 1);
@@ -227,6 +303,7 @@ function check(r, raw, only) {
   for (const m of code.matchAll(/\bsize=(?:\{\s*)?["'`]icon/g)) {
     if (bare[m.index] === code[m.index] && !iconLabelled(code, bare, m.index)) hit(lineOf(m.index), "icon-only button without aria-label");
   }
+  for (const o of groupLabelOffsets(bare)) hit(lineOf(o), "group label outside its group; wrap it in the matching *Group (Base UI throws on open)");
   return [...found].sort((a, b) => a[0] - b[0]).flatMap(([n, msgs]) => [...msgs].map((msg) => `${r}:${n + 1}: ${msg}\n    ${L[n].trim()}`));
 }
 
@@ -250,20 +327,23 @@ else {
   if (!gitRoot) stop("not a git repository; use --all or --file <path>");
   try { git("-C", root, "rev-parse", "--verify", "--quiet", `${base}^{commit}`); }
   catch { stop(`base ref '${base}' not found (CI needs fetch-depth: 0)`); }
-  const diff = (...range) => git("-C", root, "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", ...range);
-  for (const d of [diff(`${base}...HEAD`), diff("HEAD")]) {
-    let cur;
-    for (const l of d.split("\n")) {
-      if (l.startsWith("+++ ")) {
-        let p = l.slice(4).replace(/\t$/, "");
-        if (p.startsWith('"')) p = JSON.parse(p); // still quoted when the path has control chars
-        cur = p === "/dev/null" ? undefined : resolve(gitRoot, p.replace(/^b\//, ""));
-        if (cur && !targets.has(cur)) targets.set(cur, new Set());
-        continue;
-      }
-      const h = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
-      if (h && cur) { const s = +h[1], c = h[2] === undefined ? 1 : +h[2]; for (let i = s; i < s + c; i++) targets.get(cur)?.add(i); }
+  // a shallow clone can have the base ref but not the history down to the fork point
+  let from;
+  try { from = git("-C", root, "merge-base", base, "HEAD"); }
+  catch { stop(`no merge base between '${base}' and HEAD (shallow clone? CI needs fetch-depth: 0)`); }
+  // one diff from the merge base to the working tree: committed and uncommitted lines share the
+  // working tree's line numbers, which are the ones check() reads
+  let cur;
+  for (const l of git("-C", root, "-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from).split("\n")) {
+    if (l.startsWith("+++ ")) {
+      let p = l.slice(4).replace(/\t$/, "");
+      if (p.startsWith('"')) p = JSON.parse(p); // still quoted when the path has control chars
+      cur = p === "/dev/null" ? undefined : resolve(gitRoot, p.replace(/^b\//, ""));
+      if (cur && !targets.has(cur)) targets.set(cur, new Set());
+      continue;
     }
+    const h = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
+    if (h && cur) { const s = +h[1], c = h[2] === undefined ? 1 : +h[2]; for (let i = s; i < s + c; i++) targets.get(cur)?.add(i); }
   }
   for (const f of git("-C", root, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "--full-name").split("\n").filter(Boolean)) targets.set(resolve(gitRoot, f), null);
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@a6aeaf3 (managed by skills/sync.sh, edit it there)
+# skills@c6f9609 (managed by skills/sync.sh, edit it there)
 # Checks that secrets cannot reach git: scanner installed and wired up,
 # .gitignore covers the usual secret files, nothing sensitive is tracked,
 # and the history (or the branch) scans clean.
@@ -12,6 +12,14 @@
 # The app is the folder that holds scripts/ with this file: the repo root, or a folder below it
 # (apps/<name>/). .gitleaks.toml and the .gitignore patterns are read from the app, the hook,
 # the workflows, the tracked files and the scan from the whole repository.
+#
+# Exception (owned by the app, sync never touches it):
+#   .secrets-allow   Firebase client configs the app tracks on purpose, one path per line
+#                    relative to the app folder, reason required:
+#                      android/app/google-services.json  # client config, key restricted in GCP
+#                    Listed files are reported as "warn", not "ok". Anything other than
+#                    google-services.json, GoogleService-Info.plist or firebase_options.dart
+#                    still fails when listed.
 set -uo pipefail
 
 base="${1:-}"
@@ -80,6 +88,8 @@ mobile=0; { [ -f pubspec.yaml ] || [ -d android ] || [ -d ios ]; } && mobile=1
 must_ignore=".env .env.local .env.tools .env.dev AuthKey_ABC123.p8 cert.p12 private.pem private.key
 service-account.json supabase/.temp/x"
 [ "$mobile" = 1 ] && must_ignore="$must_ignore android/key.properties android/app/upload.jks release.keystore"
+# a Cloudflare Worker keeps local values in .dev.vars
+for w in wrangler.toml wrangler.json wrangler.jsonc; do [ -f "$w" ] && { must_ignore="$must_ignore .dev.vars"; break; }; done
 missing=""
 for p in $must_ignore; do
   git check-ignore -q --no-index "$p" || missing="$missing $p"
@@ -89,6 +99,14 @@ if [ -z "$missing" ]; then
 else
   fail ".gitignore does not cover:$missing"
 fi
+# Session worktrees and scratch (git-workflow): not secret, but a worktree or a log committed by
+# accident is noise in every diff. Checked at the repo root, where the folders live.
+ses_missing=""
+for p in .claude/worktrees/x .tmp/x; do
+  git -C "$root" check-ignore -q --no-index "$p" || ses_missing="$ses_missing ${p%x}"
+done
+[ -z "$ses_missing" ] ||
+  warn ".gitignore does not cover:$ses_missing (session worktrees and scratch; add them to the repo-root .gitignore)"
 
 # Firebase client configs: not secret on their own, but they carry API keys that get abused
 # when unrestricted. Ignore them and ship a template, or restrict the keys.
@@ -115,11 +133,64 @@ done
 tracked="$(git -C "$root" ls-files | grep -i -E \
   '(^|/)\.env($|\.)|\.jks$|\.keystore$|\.p8$|\.p12$|\.pem$|\.key$|(^|/)key\.properties$|google-services\.json$|GoogleService-Info\.plist$|service.?account[^/]*\.json$|(^|/)firebase_options\.dart$|\.mobileprovision$' \
   | grep -v -E '\.(example|template|sample)$|\.template\.dart$|\.example\.' || true)"
-if [ -z "$tracked" ]; then
-  ok "no secret-shaped files tracked"
+# .secrets-allow (owned by the app, never synced): Firebase client configs tracked on purpose,
+# one path per line relative to the app folder, then "# reason". Exact paths, no globs.
+# Nothing but google-services.json, GoogleService-Info.plist and firebase_options.dart can
+# be allowed: a keystore, .p8 or .env stays a FAIL even when listed.
+allowed=""
+if [ -f .secrets-allow ]; then
+  n=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1)); line="${line%$'\r'}"
+    entry="${line%%#*}"; entry="${entry#"${entry%%[![:space:]]*}"}"; entry="${entry%"${entry##*[![:space:]]}"}"
+    entry="${entry#./}"
+    [ -z "$entry" ] && continue
+    reason=""
+    case "$line" in *'#'*) reason="${line#*#}"; reason="${reason#"${reason%%[![:space:]]*}"}" ;; esac
+    if [ -z "$reason" ]; then
+      fail "${prefix}.secrets-allow line $n: '$entry' has no reason (write: $entry  # why it is tracked)"
+      continue
+    fi
+    case "${entry##*/}" in
+      google-services.json|GoogleService-Info.plist|firebase_options.dart) ;;
+      *) fail "${prefix}.secrets-allow line $n: '$entry' cannot be allowed (only google-services.json, GoogleService-Info.plist, firebase_options.dart)"
+         continue ;;
+    esac
+    allowed="$allowed$prefix$entry
+"
+  done < .secrets-allow
+fi
+accepted=""; rest=""
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  if [ -n "$allowed" ] && printf '%s' "$allowed" | grep -Fxq -e "$f"; then
+    accepted="$accepted$f
+"
+  else
+    rest="$rest$f
+"
+  fi
+done <<EOF
+$tracked
+EOF
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  printf '%s' "$tracked" | grep -Fxq -e "$f" || warn "${prefix}.secrets-allow lists $f, which is not tracked (drop the line)"
+done <<EOF
+$allowed
+EOF
+if [ -n "$accepted" ]; then
+  warn "tracked on purpose (${prefix}.secrets-allow), keep their API keys restricted:"
+  printf '%s' "$accepted" | sed 's/^/          /'
+fi
+if [ -z "$rest" ]; then
+  [ -z "$accepted" ] && ok "no secret-shaped files tracked"
 else
-  fail "secret-shaped files are tracked (git rm --cached, then rotate the secret):"
-  echo "$tracked" | sed 's/^/          /'
+  hint=""
+  printf '%s' "$rest" | grep -qE '(google-services\.json|GoogleService-Info\.plist|firebase_options\.dart)$' \
+    && hint=" A Firebase client config kept on purpose goes in ${prefix}.secrets-allow."
+  fail "secret-shaped files are tracked (git rm --cached, then rotate the secret):$hint"
+  printf '%s' "$rest" | sed 's/^/          /'
 fi
 
 # 6. Content scan. gitleaks exits 1 for a leak and for its own errors alike (a config it

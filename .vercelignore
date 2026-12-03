@@ -1,6 +1,10 @@
 # Vercel builds only the dashboard (rootDirectory=frontend)
 /*
 !/frontend
+# the prebuild guard (frontend/package.json) runs this one script from the repo root
+!/scripts
+/scripts/*
+!/scripts/check_web_release.mjs
 /frontend/node_modules
 /frontend/.next
 /frontend/.env*
