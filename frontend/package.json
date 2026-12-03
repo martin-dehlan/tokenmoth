@@ -7,7 +7,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test 'lib/*.test.mjs'"
+    "test": "node --test 'lib/*.test.mjs'",
+    "e2e:stack": "supabase start --workdir e2e && node e2e/keys.mjs",
+    "e2e:keys": "node e2e/keys.mjs",
+    "e2e": "playwright test",
+    "e2e:stop": "supabase stop --workdir e2e"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
@@ -18,6 +22,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
