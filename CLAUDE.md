@@ -153,9 +153,10 @@ cd frontend && npm ci && npx tsc --noEmit && npm run build
 cd frontend && node ../scripts/check_web_ui_rules.mjs origin/main   # UI tokens, slop, icon labels (added lines)
 cd frontend && node ../scripts/check_web_release.mjs                # env names listed in .env.example
 cd frontend && node ../scripts/check_web_layers.mjs origin/main     # client/server boundary (known findings, see above)
+python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)
 bash <skills>/sync.sh --check --stack web .       # scripts still match the skills repo
-<skills>/upgrade-app.sh .                         # detects no stack here (no root package.json): pass --stack web to its sync.sh call
+<skills>/upgrade-app.sh --stack web .             # no root package.json, so the stack is passed
 ```
 
 ## Secrets
