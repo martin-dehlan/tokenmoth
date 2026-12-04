@@ -3,15 +3,15 @@
 // or, without E2E_BASE_URL, a local build on :3100 with the local API and the
 // local Supabase from e2e/supabase. See e2e/README.md.
 import { defineConfig, devices } from "@playwright/test";
-import { BASE_URL, LOCAL, assertAppEnvFiles, assertNotProduction, env } from "./e2e/env";
+import { BASE_URL, LOCAL, assertAppEnvFiles, assertAllowedTarget, env } from "./e2e/env";
 
-assertNotProduction();
+assertAllowedTarget();
 
 // Everything the local app and API read is set here, so nothing falls back to
 // a value that names production.
 const appEnv = {
   NEXT_PUBLIC_SUPABASE_URL: env.supabaseUrl,
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: env.anonKey,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: env.publishableKey,
   TOKENMOTH_API_URL: env.apiUrl,
   NEXT_PUBLIC_TOKENMOTH_API_URL: env.apiUrl,
   TOKENMOTH_API_KEY: "",

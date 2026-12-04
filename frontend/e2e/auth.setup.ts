@@ -53,8 +53,8 @@ for (const account of Object.keys(ACCOUNTS) as Account[]) {
       session.cookies.map(({ name, value }) => ({
         name,
         value,
-        domain: base.hostname,
-        path: "/",
+        // Host-only on the app's host, as the app's own /auth/callback sets them.
+        url: BASE_URL,
         httpOnly: false,
         secure: base.protocol === "https:",
         sameSite: "Lax" as const,

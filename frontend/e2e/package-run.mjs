@@ -18,7 +18,9 @@ if (!label || !/^[a-z0-9-]+$/.test(label)) {
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const rows = readFileSync(join(root, "test-results", "rows.txt"), "utf8").split("\n");
-const date = new Date().toISOString().slice(0, 10);
+// The local date: a run late in the evening belongs to that day, not to UTC's.
+const d = new Date();
+const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const out = join(root, "e2e", "runs", `${date}-${label}`);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });

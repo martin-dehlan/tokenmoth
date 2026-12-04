@@ -20,7 +20,11 @@ const s = Object.fromEntries(
     .filter(Boolean)
     .map((m) => [m[1], m[2]]),
 );
-for (const k of ["API_URL", "ANON_KEY", "SERVICE_ROLE_KEY", "DB_URL", "JWT_SECRET"]) {
+// Newer CLIs print PUBLISHABLE_KEY / SECRET_KEY; older ones only the legacy
+// ANON_KEY / SERVICE_ROLE_KEY, which the local stack accepts in the same places.
+s.PUBLISHABLE_KEY ||= s.ANON_KEY;
+s.SECRET_KEY ||= s.SERVICE_ROLE_KEY;
+for (const k of ["API_URL", "PUBLISHABLE_KEY", "SECRET_KEY", "DB_URL", "JWT_SECRET"]) {
   if (!s[k]) {
     console.error(`e2e:keys: supabase status has no ${k}; run \`npm run e2e:stack\` first`);
     process.exit(1);
@@ -28,8 +32,8 @@ for (const k of ["API_URL", "ANON_KEY", "SERVICE_ROLE_KEY", "DB_URL", "JWT_SECRE
 }
 const vars = {
   E2E_SUPABASE_URL: s.API_URL,
-  E2E_SUPABASE_ANON_KEY: s.ANON_KEY,
-  E2E_SUPABASE_SERVICE_ROLE_KEY: s.SERVICE_ROLE_KEY,
+  E2E_SUPABASE_PUBLISHABLE_KEY: s.PUBLISHABLE_KEY,
+  E2E_SUPABASE_SECRET_KEY: s.SECRET_KEY,
   E2E_SUPABASE_JWT_SECRET: s.JWT_SECRET,
   E2E_DATABASE_URL: s.DB_URL,
   E2E_API_URL: "http://127.0.0.1:18080",

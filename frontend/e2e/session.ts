@@ -5,7 +5,8 @@
 // lets @supabase/ssr itself write the cookies, so their name, chunking and
 // encoding are exactly what the app's middleware and server client read:
 //
-//   1. admin.createUser (email confirmed, no password) on the non-production project
+//   1. admin.createUser (email confirmed, no password, app_metadata.e2e) on the
+//      non-production project; an existing account must carry the marker
 //   2. admin.generateLink({ type: "magiclink" }) -> properties.hashed_token
 //   3. createServerClient(...) with an in-memory cookie jar, auth.verifyOtp({ token_hash, type })
 //   4. the jar's cookies go into the browser context for the app's host
@@ -21,16 +22,23 @@ export type MintedSession = {
 };
 
 function admin() {
-  return createClient(env.supabaseUrl, env.serviceRoleKey, {
+  return createClient(env.supabaseUrl, env.secretKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 }
 
 export async function ensureUser(email: string) {
-  const { error } = await admin().auth.admin.createUser({ email, email_confirm: true });
-  // An existing account is fine: the e2e accounts are reused across runs.
-  if (error && !/already (been )?registered|already exists/i.test(error.message)) {
+  const { error } = await admin().auth.admin.createUser({ email, email_confirm: true, app_metadata: { e2e: true } });
+  if (!error) return;
+  if (!/already (been )?registered|already exists/i.test(error.message)) {
     throw new Error(`e2e: createUser failed for ${email}: ${error.message}`);
+  }
+  // Reused across runs, but only when it is an e2e account: without the
+  // marker it is a real account and the gate never touches it.
+  const { data, error: gErr } = await admin().auth.admin.generateLink({ type: "magiclink", email });
+  if (gErr) throw new Error(`e2e: lookup failed for ${email}: ${gErr.message}`);
+  if (data.user?.app_metadata?.e2e !== true) {
+    throw new Error(`e2e: ${email} exists without app_metadata.e2e; refusing to sign in as a real account (local stack: npm run e2e:reset)`);
   }
 }
 
@@ -39,9 +47,10 @@ export async function mintSession(email: string): Promise<MintedSession> {
   if (error || !data.properties?.hashed_token) {
     throw new Error(`e2e: generateLink failed for ${email}: ${error?.message ?? "no hashed_token"}`);
   }
+  if (data.user?.app_metadata?.e2e !== true) throw new Error(`e2e: ${email} is not an e2e account`);
 
   const jar = new Map<string, string>();
-  const ssr = createServerClient(env.supabaseUrl, env.anonKey, {
+  const ssr = createServerClient(env.supabaseUrl, env.publishableKey, {
     cookies: {
       getAll: () => [...jar].map(([name, value]) => ({ name, value })),
       setAll: (list) => {
