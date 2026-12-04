@@ -15,18 +15,23 @@ export async function DELETE() {
     return NextResponse.json({ error: "not authenticated" }, { status: 401 });
   }
 
-  const r = await fetch(`${API}/v1/me`, {
-    method: "DELETE",
-    headers: { Authorization: `Bearer ${session.access_token}` },
-    cache: "no-store",
-  });
+  let r: Response;
+  try {
+    r = await fetch(`${API}/v1/me`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: "no-store",
+    });
+  } catch (e) {
+    console.error("[api/account] delete failed: API unreachable", e);
+    return NextResponse.json({ error: "delete_failed" }, { status: 502 });
+  }
 
   if (!r.ok && r.status !== 204) {
+    // The API's text stays in the log; the client gets a fixed code (invariant 5).
     const detail = await r.text().catch(() => "");
-    return NextResponse.json(
-      { error: `delete failed (${r.status})`, detail },
-      { status: 502 },
-    );
+    console.error(`[api/account] delete failed: API responded ${r.status}`, detail.slice(0, 500));
+    return NextResponse.json({ error: "delete_failed" }, { status: 502 });
   }
 
   // Clear the local session so the user is logged out after deletion.

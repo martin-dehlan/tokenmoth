@@ -40,7 +40,8 @@ function LoginCard() {
       },
     });
     if (error) {
-      setErr(error.message);
+      console.error("[login] signInWithOAuth failed", error);
+      setErr("Sign-in couldn't start. Please try again.");
       setBusy(null);
     }
   }

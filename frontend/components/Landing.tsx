@@ -55,7 +55,8 @@ export default function Landing() {
       options: { redirectTo: `${window.location.origin}/auth/callback?next=/onboarding` },
     });
     if (error) {
-      setErr(error.message);
+      console.error("[landing] signInWithOAuth failed", error);
+      setErr("Sign-in couldn't start. Please try again.");
       setBusy(false);
     }
   }
