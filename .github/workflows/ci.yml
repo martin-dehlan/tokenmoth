@@ -102,5 +102,10 @@ jobs:
       - name: release gates
         working-directory: frontend
         run: node ../scripts/check_web_release.mjs
+      # No secret in a NEXT_PUBLIC_ value or in a file a script prints; --scripts-root ..
+      # makes the credential-print rule read the root scripts/ too.
+      - name: env guard
+        working-directory: frontend
+        run: python3 ../scripts/check_env.py --process-env --scripts-root ..
       # The drift check (sync.sh --check) runs locally only: the skills repo is private, so
       # this public repo's GITHUB_TOKEN cannot clone it (CLAUDE.md, Commands).
