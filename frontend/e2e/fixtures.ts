@@ -1,6 +1,8 @@
 // Shared by the specs: the test with the console-error fixture, the evidence
-// screenshot and the alert locator.
+// screenshot, the alert locator and the repo-group reset.
+import { readFileSync } from "node:fs";
 import { expect, test as base, type Page } from "@playwright/test";
+import { env, tokenFile } from "./env";
 
 export async function shot(page: Page, name: string) {
   // Evidence shows the rendered page, never the loading skeleton (app/loading.tsx).
@@ -34,3 +36,19 @@ export const test = base.extend<{ consoleErrors: string[] }>({
     { auto: true },
   ],
 });
+
+export const tokens = () => JSON.parse(readFileSync(tokenFile, "utf8")) as { a: string; b: string };
+
+export async function groupsOf(token: string) {
+  const res = await fetch(`${env.apiUrl}/v1/repo-groups`, { headers: { authorization: `Bearer ${token}` } });
+  expect(res.status).toBe(200);
+  return (await res.json()) as { group: string; members: string[] }[];
+}
+export async function clearGroups(token: string) {
+  for (const g of await groupsOf(token)) {
+    await fetch(`${env.apiUrl}/v1/repo-groups/${encodeURIComponent(g.group)}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${token}` },
+    });
+  }
+}

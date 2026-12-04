@@ -1,27 +1,10 @@
 // Repo groups on the dashboard (#258): the owner card "merge two repos, open
 // the merged one, unmerge", plus the expired session, the boundary between two
 // accounts, signed-out redirects and phone width. One test per card row.
-import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import { alerts, shot, test } from "./fixtures";
-import { authFile, env, tokenFile } from "./env";
+import { alerts, clearGroups, groupsOf, shot, test, tokens } from "./fixtures";
+import { authFile, env } from "./env";
 import { fmt, total } from "./seed";
-
-const tokens = () => JSON.parse(readFileSync(tokenFile, "utf8")) as { a: string; b: string };
-
-async function groupsOf(token: string) {
-  const res = await fetch(`${env.apiUrl}/v1/repo-groups`, { headers: { authorization: `Bearer ${token}` } });
-  expect(res.status).toBe(200);
-  return (await res.json()) as { group: string; members: string[] }[];
-}
-async function clearGroups(token: string) {
-  for (const g of await groupsOf(token)) {
-    await fetch(`${env.apiUrl}/v1/repo-groups/${encodeURIComponent(g.group)}`, {
-      method: "DELETE",
-      headers: { authorization: `Bearer ${token}` },
-    });
-  }
-}
 
 const row = (page: Page, repo: string) => page.locator(`a[href="/repo/${repo}"]`).first();
 

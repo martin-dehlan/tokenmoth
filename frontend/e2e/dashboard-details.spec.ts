@@ -2,7 +2,7 @@
 // labels on a phone, "1 session" in the singular, and "active days 0" on a repo
 // page with no sessions in the window. One test per row.
 import { expect, type Page } from "@playwright/test";
-import { shot, test } from "./fixtures";
+import { clearGroups, shot, test, tokens } from "./fixtures";
 import { authFile } from "./env";
 
 type Box = { x: number; y: number; width: number; height: number };
@@ -17,11 +17,16 @@ async function boxOf(page: Page, text: RegExp) {
 
 test.describe("account A", () => {
   test.use({ storageState: authFile("a") });
+  // e2e-alpha and e2e-beta must be separate rows, whatever another spec left merged.
+  test.beforeEach(async () => clearGroups(tokens().a));
 
   test("D1 · phone chart: the peak callout does not cover the line label", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
     await expect(page.getByText("e2e-alpha").first()).toBeVisible();
+    // Measured phone layout, not the 720px server-render fallback (desktop layout,
+    // where the label sits right of the last point and never collides).
+    await expect(page.locator("svg text").filter({ hasText: /^TOKENS \/ DAY$/ })).toHaveAttribute("text-anchor", "end");
     // A's seed lands on today, so the peak is the last bucket: the case from the issue.
     const peak = await boxOf(page, /^peak /);
     const label = await boxOf(page, /^TOKENS \/ DAY$/);

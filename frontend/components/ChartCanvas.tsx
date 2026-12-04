@@ -15,6 +15,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChartSeries } from "./AnnotatedChart";
+import { peakCalloutY } from "@/lib/chartLayout";
 
 const FALLBACK_W = 720;
 // Fractions of max where gridlines sit — must match AnnotatedChart, which
@@ -154,28 +155,20 @@ export default function ChartCanvas({
   // edge so it never overflows the (possibly small) right pad.
   const peakNearRight = main ? x(spikeI) > W - padR - 70 : false;
 
-  // When the spike is the last bucket, the peak callout sits on the same row as
-  // the end-of-line labels ("peak 4.9K" over "TOKENS / DAY" on a phone, #268).
-  // Estimate both text boxes (about 6px per character at these sizes) and move
-  // the callout below every end label it would overlap.
-  const CHAR_W = 6;
+  // Peak callout clear of the end-of-line labels (#268); see lib/chartLayout.ts.
   const peakX = peakNearRight ? x(spikeI) - 4 : x(spikeI) + 4;
-  const peakW = peakLabel.length * CHAR_W;
-  const peakSpan: [number, number] = peakNearRight ? [peakX - peakW, peakX] : [peakX, peakX + peakW];
-  const peakY = (() => {
-    let yy = y(peakValue) - 7;
-    const hits = series
-      .map((s, si) => {
-        const w = s.name.length * CHAR_W;
-        const left = compact ? W - 4 - w : x(n - 1) + 6;
-        const ey = endLabelY[si];
-        const overlaps = left < peakSpan[1] && left + w > peakSpan[0] && Math.abs(ey - yy) < LABEL_GAP;
-        return overlaps ? ey : null;
-      })
-      .filter((v): v is number => v !== null);
-    if (hits.length > 0) yy = Math.min(Math.max(...hits) + LABEL_GAP, H - padB - LABEL_GAP);
-    return yy;
-  })();
+  const peakY = peakCalloutY({
+    peakX,
+    anchorEnd: peakNearRight,
+    peakLabel,
+    baseY: y(peakValue) - 7,
+    endLabels: series.map((s, si) => ({ text: s.name, y: endLabelY[si] })),
+    compact,
+    W,
+    lastX: x(n - 1),
+    gap: LABEL_GAP,
+    maxY: H - padB - LABEL_GAP,
+  });
 
   // ---- hover ----------------------------------------------------------------
   function indexFromEvent(e: React.PointerEvent) {
