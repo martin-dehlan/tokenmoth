@@ -18,6 +18,24 @@ export function readFailure(where: string, f: ReadFailure): string {
   return "the API is unreachable";
 }
 
+export type ActionFailure = { status: number; body?: string } | { thrown: unknown };
+
+export const SESSION_EXPIRED = "Your session expired. Sign in again.";
+
+/**
+ * Sentence for a failed user action (create, save, revoke), logged under
+ * `[<where>]`: a 401 asks to sign in again, anything else gets `sentence`.
+ * The status and the relayed body stay in the log.
+ */
+export function actionFailure(where: string, f: ActionFailure, sentence: string): string {
+  if ("status" in f) {
+    console.error(`[${where}] request failed: ${f.status}`, (f.body ?? "").slice(0, 300));
+    return f.status === 401 ? SESSION_EXPIRED : sentence;
+  }
+  console.error(`[${where}] request failed`, f.thrown);
+  return sentence;
+}
+
 /** An error whose message was written for the user and may be shown as is. */
 export class UserFacingError extends Error {}
 

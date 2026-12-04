@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fmtUsd, type Budget } from "@/lib/data";
+import { actionFailure } from "@/lib/fetchError";
 
 // Plan & budget are one decision, not two settings (#audit): how you pay for
 // Claude determines what's worth tracking.
@@ -55,7 +56,7 @@ export default function PlanBudget() {
             setTrackEquivalent(true); // existing budget → opt-in already taken
           }
         } else if (r.status !== 404) {
-          setLoadErr(`Couldn't load your current budget (${r.status}).`);
+          setLoadErr(actionFailure("budget", { status: r.status }, "Couldn't load your current budget. Try reloading."));
         }
       } catch {
         setLoadErr("Couldn't load your current budget. Check your connection.");
@@ -98,7 +99,7 @@ export default function PlanBudget() {
         }
         return true;
       }
-      setErr(`Couldn't save (${r.status}).`);
+      setErr(actionFailure("budget", { status: r.status }, "Couldn't save your budget. Try again."));
       return false;
     } catch {
       setErr("Couldn't reach the server.");

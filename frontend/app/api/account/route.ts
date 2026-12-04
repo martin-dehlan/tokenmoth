@@ -31,7 +31,8 @@ export async function DELETE() {
     // The API's text stays in the log; the client gets a fixed code (invariant 5).
     const detail = await r.text().catch(() => "");
     console.error(`[api/account] delete failed: API responded ${r.status}`, detail.slice(0, 500));
-    return NextResponse.json({ error: "delete_failed" }, { status: 502 });
+    // An expired JWT is a 401 here too, so the client asks to sign in again.
+    return NextResponse.json({ error: "delete_failed" }, { status: r.status === 401 ? 401 : 502 });
   }
 
   // Clear the local session so the user is logged out after deletion.
