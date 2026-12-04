@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// skills@c6f9609 (managed by skills/sync.sh, edit it there)
+// skills@d82f16f (managed by skills/sync.sh, edit it there)
 // check_test_card.mjs: a milestone's test card hands the owner only what no browser run can check.
 // Card format and owner reasons: web-release references/test-plan.md, section 4.
 //
@@ -23,6 +23,19 @@
 //   4. An owner row gives a reason from OWNER_REASONS; anything else is a spec still to write.
 //      At most one row is `taste` (the look at the screenshots), else taste hides missing specs.
 //   5. No template placeholder is left (<url>, <sha>, <case>, <steps> ...).
+//   6. A command the owner runs names the machine it runs on (git-workflow
+//      references/owner-steps.md): in an owner row (not a taste row: the owner only looks there)
+//      or its indented lines, a code block tagged with a shell (sh, bash, zsh, shell, powershell,
+//      pwsh, ps1, cmd, bat; console only when a line in it starts with a prompt) or a code span
+//      that starts with a prompt ($ and a command, PS>, PS C:\app>; `$ 12,00` is a price). A
+//      powershell, pwsh, ps1, cmd or bat tag and a PS prompt name Windows, a zsh tag the Mac;
+//      otherwise the row's prose names it (Mac, macOS, MacBook, Windows, Linux, PowerShell, pwsh,
+//      zsh, Command Prompt, Terminal.app); fence lines and block content do not count as prose.
+//      Known misses: an untagged block; an unindented fence after the owner row (it ends the
+//      row); shell-session and sh-session tags; an inline command without a prompt; a machine
+//      word anywhere in the row ("two browser windows", a URL), so a bash block on a row that
+//      says "Windows PC" passes; a PS prompt span lets a bash block in the same row pass; and a
+//      machine named on an unindented continuation line, which ends the row.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -209,9 +222,41 @@ function skipCodeIn(src, i, end) {
 // trailing slash (so `n/a` and `TBD` do not count)
 const RUN_LINK = /^(https?:\/\/\S+|\[[^\]]*\]\((https?:\/\/|\.{0,2}\/)[^)]+\)|\.{1,2}\/\S+|[\w.-]+\/[\w./-]*(\.\w+|\/)(\s|$))/;
 
+// rule 6: the owner row being read and its indented lines, until the next row, a heading or an
+// unindented line
+const PROMPT = /^\s*(?:\$\s+[^\s\d]|PS(?: [A-Za-z]:[^>]*)?>)/; // no command starts with a digit
+const PS_PROMPT = /^\s*PS(?: [A-Za-z]:[^>]*)?>/;
+const SHELL_FENCE = /^(sh|bash|zsh|shell|powershell|pwsh|ps1|cmd|bat)$/i; // console: see consoleFence
+const NAMED_FENCE = /^(zsh|powershell|pwsh|ps1|cmd|bat)$/i;
+const MACHINE = /\b(mac|macos|macbook|windows|linux|powershell|pwsh|zsh)\b|command prompt|terminal\.app/i;
+let block = null; // { at, text: the row's prose, cmd, machine }
+let consoleFence = false; // inside a console block of an owner row: a prompt line makes it a command
+// the first prompt span in a line: { cmd, machine } or null
+const promptSpan = (l) => {
+  for (const m of l.matchAll(/`([^`\n]+)`/g)) if (PROMPT.test(m[1])) return { cmd: `\`${m[1]}\``, machine: PS_PROMPT.test(m[1]) };
+  return null;
+};
+const addCommand = (c) => { if (!c) return; block.cmd ??= c.cmd; if (c.machine) block.machine = true; };
+const endBlock = () => {
+  if (block?.cmd && !block.machine && !MACHINE.test(block.text)) errors.push(`${block.at}: owner row has a command (${block.cmd}) and names no machine; put it in a block tagged with the shell of the machine the owner is at (powershell on Windows, zsh on a Mac), or give the web UI steps instead`);
+  block = null;
+};
+
 lines.forEach((line, i) => {
   const at = `line ${i + 1}`;
-  if (/^\s*(```|~~~)/.test(line)) { fence = !fence; return; }
+  const fenceLine = /^\s*(```|~~~)/.test(line);
+  if (!fence && block && line.trim() && (!/^\s/.test(line) || ROW.test(line))) endBlock();
+  if (block && fenceLine && !fence) {
+    const tag = line.replace(/^\s*(```|~~~)/, "").trim().split(/\s/)[0];
+    consoleFence = /^console$/i.test(tag);
+    if (SHELL_FENCE.test(tag)) addCommand({ cmd: `a ${tag} block`, machine: NAMED_FENCE.test(tag) });
+  } else if (block && fence && !fenceLine) {
+    if (consoleFence && PROMPT.test(line)) addCommand({ cmd: "a console block", machine: PS_PROMPT.test(line) });
+  } else if (block && !fence) {
+    block.text += `\n${line}`;
+    addCommand(promptSpan(line));
+  }
+  if (fenceLine) { fence = !fence; if (!fence) consoleFence = false; return; }
   if (fence) return;
   if (PLACEHOLDER.test(line)) errors.push(`${at}: template placeholder ${line.match(PLACEHOLDER)[0]} left in the card`);
   const r = line.match(/\*\*Agent run:\*\*\s*(.*)$/i);
@@ -224,6 +269,10 @@ lines.forEach((line, i) => {
   const ticked = row[1] !== " ";
   const who = row[2].match(WHO);
   if (!who) { errors.push(`${at}: row says neither (agent: <spec file>) nor (owner: <reason>)`); return; }
+  if (who[1].toLowerCase() === "owner" && who[2].trim().split(/[\s,;]/)[0].toLowerCase() !== "taste") {
+    block = { at, text: row[2], cmd: null, machine: false };
+    addCommand(promptSpan(row[2]));
+  }
   const kind = who[1].toLowerCase(), value = who[2].trim();
   if (kind === "agent") {
     agent++;
@@ -248,6 +297,7 @@ lines.forEach((line, i) => {
     if (!OWNER_REASONS.includes(reason)) errors.push(`${at}: owner reason "${value}" is not one of ${OWNER_REASONS.join(", ")}; write a spec for it instead`);
   }
 });
+endBlock();
 
 if (!run) errors.push(`no "**Agent run:** <link>" line with a URL or path (a URL, a Markdown link, ./path, or a path ending in a file extension or /): link the run the agent rows come from`);
 if (agent + owner === 0) errors.push("no checklist rows (- [ ] / - [x])");
