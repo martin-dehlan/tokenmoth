@@ -15,6 +15,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChartSeries } from "./AnnotatedChart";
+import { peakCalloutY } from "@/lib/chartLayout";
 
 const FALLBACK_W = 720;
 // Fractions of max where gridlines sit — must match AnnotatedChart, which
@@ -154,6 +155,21 @@ export default function ChartCanvas({
   // edge so it never overflows the (possibly small) right pad.
   const peakNearRight = main ? x(spikeI) > W - padR - 70 : false;
 
+  // Peak callout clear of the end-of-line labels (#268); see lib/chartLayout.ts.
+  const peakX = peakNearRight ? x(spikeI) - 4 : x(spikeI) + 4;
+  const peakY = peakCalloutY({
+    peakX,
+    anchorEnd: peakNearRight,
+    peakLabel,
+    baseY: y(peakValue) - 7,
+    endLabels: series.map((s, si) => ({ text: s.name, y: endLabelY[si] })),
+    compact,
+    W,
+    lastX: x(n - 1),
+    gap: LABEL_GAP,
+    maxY: H - padB - LABEL_GAP,
+  });
+
   // ---- hover ----------------------------------------------------------------
   function indexFromEvent(e: React.PointerEvent) {
     if (n < 2 || measured === null) return null;
@@ -249,8 +265,8 @@ export default function ChartCanvas({
               strokeDasharray="3 3"
             />
             <text
-              x={peakNearRight ? x(spikeI) - 4 : x(spikeI) + 4}
-              y={y(peakValue) - 7}
+              x={peakX}
+              y={peakY}
               fontSize={10}
               fill="var(--muted)"
               textAnchor={peakNearRight ? "end" : "start"}

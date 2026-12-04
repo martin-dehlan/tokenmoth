@@ -54,7 +54,7 @@ export default async function RepoDetail(
     }),
     { tokens: 0, sessions: 0, input: 0, output: 0, cread: 0, ccreate: 0 },
   );
-  const activeDays = Math.max(1, distinctDays(points, tz));
+  const activeDays = distinctDays(points, tz);
   const chartPoints = padSeriesToWindow(points, since, tz);
 
   const breakdown = [
@@ -109,7 +109,7 @@ export default async function RepoDetail(
               </div>
               <ul className="flex flex-wrap gap-x-8 gap-y-2.5 lg:pb-2">
                 <Annotation label="sessions" value={`${sum.sessions}`} />
-                <Annotation label="avg / day" value={`${fmtTokens(sum.tokens / activeDays)} tok`} />
+                <Annotation label="avg / day" value={`${fmtTokens(sum.tokens / Math.max(1, activeDays))} tok`} />
                 <Annotation label="active days" value={`${activeDays}`} />
               </ul>
             </div>
