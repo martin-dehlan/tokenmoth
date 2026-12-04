@@ -36,7 +36,7 @@ in the app:
    callback sets them) and are saved to `e2e/.auth/<account>.json`.
 
 Because `@supabase/ssr` writes the cookies itself, name, chunking and encoding
-match what `middleware.ts` and the server client read. The access token is an
+match what `proxy.ts` and the server client read. The access token is an
 ES256 JWT that the API verifies through the project's JWKS, as in production.
 
 Each run resets the accounts' API data (`DELETE /v1/me`) and seeds it through
@@ -61,6 +61,7 @@ is on screen. Only screenshots of
 the e2e accounts belong there: never `test-results/`, traces or the HTML
 report, which hold session cookies.
 
-A run against a preview (`E2E_BASE_URL` in `.env.e2e`) needs a preview built
-against a non-production Supabase project and a non-production API; production's
-preview env points at the production API. See `.env.e2e.example`.
+A run against a preview needs a preview built against a non-production Supabase
+project and a non-production API (production's preview env points at the
+production API), and that project on the allow list. It is parked with #266;
+its secret key is then read in memory, never from `.env.e2e`.

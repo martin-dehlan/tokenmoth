@@ -1,6 +1,7 @@
-// Env for the browser e2e gate. Values come from frontend/.env.e2e.local
-// (written by `npm run e2e:keys` for the local stack) or frontend/.env.e2e
-// (a hosted non-production stack, for preview runs). Never from a spec.
+// Env for the browser e2e gate. Local stack only for now: the values come from
+// frontend/.env.e2e.local, written by `npm run e2e:keys` with the local stack's
+// fixed keys. Hosted dev runs arrive with #266 and read their secret key in
+// memory, never from a file on disk. Never from a spec.
 //
 // The gate signs in by minting sessions with the Supabase admin API, so it
 // runs only against hosts it knows are not production: `assertAllowedTarget`
@@ -27,7 +28,7 @@ loadFile(".env.e2e.local");
 
 function need(name: string): string {
   const v = process.env[name];
-  if (!v) throw new Error(`e2e: ${name} is not set (see frontend/.env.e2e.example)`);
+  if (!v) throw new Error(`e2e: ${name} is not set; run \`npm run e2e:keys\` (see frontend/.env.e2e.example)`);
   return v;
 }
 
@@ -59,7 +60,13 @@ export function assertAllowedTarget() {
   const urls = { E2E_BASE_URL: BASE_URL, E2E_SUPABASE_URL: env.supabaseUrl, E2E_API_URL: env.apiUrl };
   if (env.databaseUrl) Object.assign(urls, { E2E_DATABASE_URL: env.databaseUrl });
   for (const [name, url] of Object.entries(urls)) {
-    const host = new URL(url).hostname;
+    const u = new URL(url);
+    const host = u.hostname;
+    // The API's Postgres driver also reads ?host= / ?hostaddr=, which would
+    // route past the hostname; keys.mjs never writes a query string.
+    if (name === "E2E_DATABASE_URL" && u.search) {
+      throw new Error("e2e: E2E_DATABASE_URL has a query string; the local stack's URL has none");
+    }
     if (!allowedHost(host)) {
       throw new Error(`e2e: ${name} points at ${host}, which is not on the e2e allow list (env.ts); the gate runs on the local stack only`);
     }

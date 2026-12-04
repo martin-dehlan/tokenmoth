@@ -1,7 +1,7 @@
-// Browser e2e gate (web-release, references/e2e-gate.md). Runs against a
-// non-production stack only: a preview built on a dev backend (E2E_BASE_URL),
-// or, without E2E_BASE_URL, a local build on :3100 with the local API and the
-// local Supabase from e2e/supabase. See e2e/README.md.
+// Browser e2e gate (web-release, references/e2e-gate.md). Runs on the local
+// stack only (allow list in e2e/env.ts): a local build on :3100 with the local
+// API and the local Supabase from e2e/supabase. Preview runs come with #266.
+// See e2e/README.md.
 import { defineConfig, devices } from "@playwright/test";
 import { BASE_URL, LOCAL, assertAppEnvFiles, assertAllowedTarget, env } from "./e2e/env";
 
