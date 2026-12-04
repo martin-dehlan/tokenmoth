@@ -2,7 +2,8 @@
 // the merged one, unmerge", plus the expired session, the boundary between two
 // accounts, signed-out redirects and phone width. One test per card row.
 import { readFileSync } from "node:fs";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { alerts, shot, test } from "./fixtures";
 import { authFile, env, tokenFile } from "./env";
 import { fmt, total } from "./seed";
 
@@ -22,40 +23,7 @@ async function clearGroups(token: string) {
   }
 }
 
-async function shot(page: Page, name: string) {
-  // Evidence shows the rendered page, never the loading skeleton (app/loading.tsx).
-  await expect(page.locator(".animate-pulse")).toHaveCount(0);
-  // Reveal-on-scroll parts (repo gauges) start only in view: scroll through once.
-  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  await page.waitForTimeout(100);
-  await page.evaluate(() => window.scrollTo(0, 0));
-  // ...and after entrance animations (gauges, chart) have finished.
-  await page.waitForFunction(() =>
-    document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity),
-  );
-  const path = test.info().outputPath(name);
-  await page.screenshot({ path, fullPage: true });
-  await test.info().attach(name, { path, contentType: "image/png" });
-}
-
-// Next renders an empty role=alert route announcer on every page.
-const alerts = (page: Page) => page.locator('[role="alert"]:not(#__next-route-announcer__)');
-
 const row = (page: Page, repo: string) => page.locator(`a[href="/repo/${repo}"]`).first();
-
-// Console errors and uncaught page errors fail the test they happen in.
-const test = base.extend<{ consoleErrors: string[] }>({
-  consoleErrors: [
-    async ({ page }, use) => {
-      const errors: string[] = [];
-      page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-      page.on("pageerror", (e) => errors.push(e.message));
-      await use(errors);
-      expect.soft(errors, "console errors").toEqual([]);
-    },
-    { auto: true },
-  ],
-});
 
 test.describe("account A", () => {
   test.use({ storageState: authFile("a") });
