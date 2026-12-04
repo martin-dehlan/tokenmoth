@@ -48,8 +48,9 @@ session:
   you: a value or login only they have, a PR that waits for their review or merge, a product or
   taste choice, a check on a real device or in an account only they have.
 - `Done: <merged PR link or "no PR"> - <one sentence>` when nothing waits for the owner. An open
-  PR is `Needs owner: review`, not `Done`; a merged change that should ship is `Done` only once
-  it is deployed (name the production deployment), else say the deploy is still open.
+  PR is `Needs owner: review`, not `Done`; one that changes a page beyond its copy adds its
+  preview: `Needs owner: review - <PR link>, preview <URL>`. A merged change that should ship is
+  `Done` only once it is deployed (name the production deployment), else say the deploy is still open.
 
 ## Relayed owner decisions
 
@@ -123,9 +124,6 @@ line when it lands; delete the section when empty.
 - ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
 - PostHog person deletion when an account is deleted (`frontend/app/api/account/route.ts`).
 - A component library (`components/ui/`, shadcn).
-- Env guard `scripts/check_env.py` (skills#322): the synced pre-commit hook runs it from the
-  repo root, which has no `package.json` (the app is `frontend/`), so it would block every commit.
-  Left out of the sync; `sync.sh --check` reports it `MISSING` until skills#322 lands.
 - Test cards in the repo: `scripts/check_test_card.mjs` is synced but not in CI, because owner
   cards live in issue and PR comments, not in files.
 
@@ -153,6 +151,7 @@ cd frontend && npm ci && npx tsc --noEmit && npm run build
 cd frontend && node ../scripts/check_web_ui_rules.mjs origin/main   # UI tokens, slop, icon labels (added lines)
 cd frontend && node ../scripts/check_web_release.mjs                # env names listed in .env.example
 cd frontend && node ../scripts/check_web_layers.mjs origin/main     # client/server boundary (known findings, see above)
+cd frontend && python3 ../scripts/check_env.py --process-env --scripts-root ..   # no secret in a NEXT_PUBLIC_ value or a script's output
 python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)
 bash <skills>/sync.sh --check --stack web .       # scripts still match the skills repo
