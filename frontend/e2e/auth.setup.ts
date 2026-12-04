@@ -74,7 +74,9 @@ for (const account of Object.keys(ACCOUNTS) as Account[]) {
     await page.goto("/");
     // Signed in: the dashboard, not the login page, and the account's own repo.
     await expect(page).not.toHaveURL(/\/login/);
-    await expect(page.locator(`a[href="/repo/${SEED[account][0].repo}"]`)).toBeVisible();
+    // Visible only: while the page streams, Next keeps a hidden copy of the
+    // resolved rows next to the shown ones, so the bare locator can match two.
+    await expect(page.locator(`a[href="/repo/${SEED[account][0].repo}"]`).filter({ visible: true })).toBeVisible();
 
     mkdirSync(dirname(authFile(account)), { recursive: true });
     await context.storageState({ path: authFile(account) });
