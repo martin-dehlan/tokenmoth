@@ -6,7 +6,7 @@ import { env, tokenFile } from "./env";
 
 export async function shot(page: Page, name: string) {
   // Evidence shows the rendered page, never the loading skeleton (app/loading.tsx).
-  await expect(page.locator(".animate-pulse")).toHaveCount(0);
+  await expect(page.locator("[data-skeleton]")).toHaveCount(0);
   // Reveal-on-scroll parts (repo gauges) start only in view: scroll through once.
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await page.waitForTimeout(100);

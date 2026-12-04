@@ -1,10 +1,12 @@
-// Env for the browser e2e gate. Values come from frontend/.env.e2e.local
-// (written by `npm run e2e:keys` for the local stack) or frontend/.env.e2e
-// (a hosted non-production stack, for preview runs). Never from a spec.
+// Env for the browser e2e gate. Local stack only for now: the values come from
+// frontend/.env.e2e.local, written by `npm run e2e:keys` with the local stack's
+// fixed keys. Hosted dev runs arrive with #266 and read their secret key in
+// memory, never from a file on disk. Never from a spec.
 //
 // The gate signs in by minting sessions with the Supabase admin API, so it
-// must never point at production: `assertNotProduction` refuses to start
-// when any URL names the production project, API or site.
+// runs only against hosts it knows are not production: `assertAllowedTarget`
+// refuses to start unless every URL is on the allow list (web-release,
+// references/e2e-oauth-signin.md).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -26,7 +28,7 @@ loadFile(".env.e2e.local");
 
 function need(name: string): string {
   const v = process.env[name];
-  if (!v) throw new Error(`e2e: ${name} is not set (see frontend/.env.e2e.example)`);
+  if (!v) throw new Error(`e2e: ${name} is not set; run \`npm run e2e:keys\` (see frontend/.env.e2e.example)`);
   return v;
 }
 
@@ -36,8 +38,8 @@ export const BASE_URL = process.env.E2E_BASE_URL || "http://127.0.0.1:3100";
 
 export const env = {
   supabaseUrl: need("E2E_SUPABASE_URL"),
-  anonKey: need("E2E_SUPABASE_ANON_KEY"),
-  serviceRoleKey: need("E2E_SUPABASE_SERVICE_ROLE_KEY"),
+  publishableKey: need("E2E_SUPABASE_PUBLISHABLE_KEY"),
+  secretKey: need("E2E_SUPABASE_SECRET_KEY"),
   apiUrl: process.env.E2E_API_URL || "http://127.0.0.1:18080",
   // Local stack only: the API's database and the HS256 fallback secret.
   databaseUrl: process.env.E2E_DATABASE_URL ?? "",
@@ -45,19 +47,29 @@ export const env = {
   bypassSecret: process.env.VERCEL_AUTOMATION_BYPASS_SECRET ?? "",
 };
 
-// Production: the site, its API and the Supabase project behind it.
-const PRODUCTION = [/(^|\.)tokenmoth\.com$/i, /^htrizluzxopbizyrfwhg\.supabase\.co$/i, /\.onrender\.com$/i];
+// Where the gate may run. Loopback only for now (the local stack); a hosted
+// dev project goes into DEV_SUPABASE_REFS once one exists (#266), and its
+// preview and API hosts next to it. Anything else, production included, is refused.
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const DEV_SUPABASE_REFS: string[] = [];
 
-export function assertNotProduction() {
+const allowedHost = (host: string) =>
+  LOOPBACK.has(host) || DEV_SUPABASE_REFS.some((ref) => host === `${ref}.supabase.co`);
+
+export function assertAllowedTarget() {
   const urls = { E2E_BASE_URL: BASE_URL, E2E_SUPABASE_URL: env.supabaseUrl, E2E_API_URL: env.apiUrl };
+  if (env.databaseUrl) Object.assign(urls, { E2E_DATABASE_URL: env.databaseUrl });
   for (const [name, url] of Object.entries(urls)) {
-    const host = new URL(url).hostname;
-    if (PRODUCTION.some((re) => re.test(host))) {
-      throw new Error(`e2e: ${name} points at production (${host}); the gate runs on non-production stacks only`);
+    const u = new URL(url);
+    const host = u.hostname;
+    // The API's Postgres driver also reads ?host= / ?hostaddr=, which would
+    // route past the hostname; keys.mjs never writes a query string.
+    if (name === "E2E_DATABASE_URL" && u.search) {
+      throw new Error("e2e: E2E_DATABASE_URL has a query string; the local stack's URL has none");
     }
-  }
-  if (env.databaseUrl && /htrizluzxopbizyrfwhg|pooler\.supabase\.com/i.test(env.databaseUrl)) {
-    throw new Error("e2e: E2E_DATABASE_URL points at a hosted Supabase database; local runs use the local stack");
+    if (!allowedHost(host)) {
+      throw new Error(`e2e: ${name} points at ${host}, which is not on the e2e allow list (env.ts); the gate runs on the local stack only`);
+    }
   }
 }
 
