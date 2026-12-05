@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { SessionUsage, fmtTokens, relativeTime } from "@/lib/data";
+import { fmtTokens, relativeTime } from "@/lib/format";
+import type { SessionUsage } from "@/lib/types";
 import { useInViewOnce } from "@/lib/useInViewOnce";
 
 // Rows fade+slide in (staggered) the first time the list scrolls into view.

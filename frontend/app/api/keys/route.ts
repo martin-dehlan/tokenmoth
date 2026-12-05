@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { env } from "@/lib/env";
 
 // Proxy to the API using the signed-in user's Supabase JWT → backend scopes
 // keys to that user. The JWT stays server-side (httpOnly cookie → here).
-const API = process.env.TOKENMOTH_API_URL ?? process.env.NEXT_PUBLIC_TOKENMOTH_API_URL ?? "http://localhost:8080";
+const API = env.apiUrl;
 
 async function userToken() {
   const supabase = await createClient();

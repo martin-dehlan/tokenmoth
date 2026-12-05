@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import BackfillCommand from "@/components/BackfillCommand";
 import { actionFailure } from "@/lib/fetchError";
+import { publicEnv } from "@/lib/env.public";
 
 type Key = {
   id: string;
@@ -14,7 +15,7 @@ type Key = {
 };
 type Created = { id: string; key: string; label: string | null };
 
-const SETUP_API_URL = process.env.NEXT_PUBLIC_TOKENMOTH_API_URL ?? "http://localhost:8080";
+const SETUP_API_URL = publicEnv.apiUrl;
 const INSTALL_CMD = "curl -fsSL https://get.tokenmoth.com/install.sh | sh";
 
 export default function KeyManager() {

@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { RepoUsage, fmtTokens, relativeTime } from "@/lib/data";
+import { fmtTokens, relativeTime } from "@/lib/format";
+import type { RepoUsage } from "@/lib/types";
 
 // One repo rendered as an instrument row: name + sub-note, gauge track (by
 // token share), token count, sessions. Not a card, not a table cell.

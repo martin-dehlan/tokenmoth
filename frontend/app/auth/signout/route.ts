@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
+import { publicEnv } from "@/lib/env.public";
 
 export async function POST(request: NextRequest) {
   const forwardedHost = request.headers.get("x-forwarded-host");
@@ -8,8 +9,8 @@ export async function POST(request: NextRequest) {
 
   const response = NextResponse.redirect(`${base}/login`, { status: 303 });
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    publicEnv.supabaseUrl,
+    publicEnv.supabaseAnonKey,
     {
       cookies: {
         getAll() {

@@ -1,5 +1,6 @@
 import RevealOnView from "./RevealOnView";
-import { HookOverhead, fmtTokens } from "@/lib/data";
+import { fmtTokens } from "@/lib/format";
+import type { HookOverhead } from "@/lib/types";
 
 // Overhead tokens per plugin/hook, ranked — answers "what's my plugin tax" (#85).
 // Bars are colored by severity (share of the worst offender): the biggest tax
