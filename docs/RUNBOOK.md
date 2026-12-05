@@ -103,24 +103,31 @@ the CLI output.
    ```sh
    TOKENMOTH_TARGET_DB_URL='postgresql://…pooler…:5432/postgres' scripts/db-restore.sh tokenmoth.sql
    ```
-   Auth: set the Site URL and redirect to `https://app.tokenmoth.com`, and add the Google
-   and GitHub OAuth apps. Their callback is
+   Auth: set the Site URL to `https://tokenmoth.com` and put `https://tokenmoth.com/**`
+   on the redirect list (#298), and add the Google and GitHub OAuth apps. Their callback is
    `https://<ref>.supabase.co/auth/v1/callback`. JWTs are ES256, so there is no
    secret to copy: the API reads the new project's JWKS via `SUPABASE_URL`.
 3. **API host.** Create an image-backed web service from the GHCR image, set the
    `.env` values as its env, and put the new service id in `RENDER_SERVICE_ID`.
    Any container host works; the image listens on `BIND_ADDR` (default `0.0.0.0:8080`).
 4. **Dashboard.** Run `vercel link` at the repo root, set the four env vars above,
-   then `scripts/deploy-web.sh`. Add `tokenmoth.com`, `app.` and `get.` as domains.
+   then `scripts/deploy-web.sh`. Add `tokenmoth.com`, `app.` and `get.` as domains;
+   `app.tokenmoth.com` and `tokenmoth.vercel.app` redirect to `tokenmoth.com` (308).
 5. **DNS.** Repoint the records in the table above.
 6. **Verify**
    ```sh
    curl https://api.tokenmoth.com/health                                   # ok
    curl -o /dev/null -w '%{http_code}' https://api.tokenmoth.com/v1/repos  # 401
    ```
-   Log in on `app.tokenmoth.com` and confirm that data shows and a new session arrives.
+   Sign in once on `tokenmoth.com` and confirm that data shows and a new session arrives.
 
 ## Notes
+
+- **One host:** the app is served on `tokenmoth.com` only; every other web host
+  redirects there. A host that serves the app without being on Supabase's
+  redirect list makes Supabase return to the Site URL on another host, where the
+  sign-in is never finished, so the visitor has to sign in twice (#298). A new
+  host either redirects to `tokenmoth.com` or goes on the redirect list first.
 
 - Use the Supabase **session pooler** (`:5432`). The pooler caps clients at 15, so
   keep `TOKENMOTH_DB_MAX_CONN` small.
