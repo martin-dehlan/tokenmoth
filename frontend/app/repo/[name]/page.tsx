@@ -8,7 +8,7 @@ import { groupOf, parentGroup } from "@/lib/repoGroups";
 import { fetchRepoSeries, fetchSessions, fetchRepoGroups } from "@/lib/data";
 import { fmtTokens, fmtChartLabel, padSeriesToWindow, distinctDays } from "@/lib/format";
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
-import { createClient } from "@/lib/supabase/server";
+import { verifiedAccessToken } from "@/lib/auth";
 import { getTimezone } from "@/lib/tz";
 
 export const dynamic = "force-dynamic";
@@ -29,14 +29,11 @@ export default async function RepoDetail(
     ? searchParams.since!
     : "30d";
   const tz = await getTimezone();
-  const supabase = await createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  const token = (await verifiedAccessToken()) ?? "";
   const [{ points, source, error }, sessions, groups] = await Promise.all([
-    fetchRepoSeries(session?.access_token ?? "", name, since, tz),
-    fetchSessions(session?.access_token ?? "", since, name),
-    fetchRepoGroups(session?.access_token ?? ""),
+    fetchRepoSeries(token, name, since, tz),
+    fetchSessions(token, since, name),
+    fetchRepoGroups(token),
   ]);
   const live = source === "live";
   // If this repo is actually a group, surface its members + unmerge controls;

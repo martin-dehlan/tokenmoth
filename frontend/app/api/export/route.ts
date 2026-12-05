@@ -1,18 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { verifiedAccessToken } from "@/lib/auth";
 import { env } from "@/lib/env";
 
 // Proxy → /v1/export with the user's JWT; passes through the download headers.
 const API = env.apiUrl;
 
 export async function GET(req: NextRequest) {
-  const supabase = await createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  const token = (await verifiedAccessToken()) ?? "";
   const qs = req.nextUrl.searchParams.toString();
   const r = await fetch(`${API}/v1/export?${qs}`, {
-    headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
+    headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
   });
   const body = await r.arrayBuffer();

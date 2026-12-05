@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { verifiedAccessToken } from "@/lib/auth";
 import { env } from "@/lib/env";
 
 // DELETE /api/account → proxies to backend DELETE /v1/me with the user's JWT,
@@ -7,12 +8,9 @@ import { env } from "@/lib/env";
 const API = env.apiUrl;
 
 export async function DELETE() {
-  const supabase = await createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  const token = await verifiedAccessToken();
 
-  if (!session) {
+  if (!token) {
     return NextResponse.json({ error: "not authenticated" }, { status: 401 });
   }
 
@@ -20,7 +18,7 @@ export async function DELETE() {
   try {
     r = await fetch(`${API}/v1/me`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${session.access_token}` },
+      headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
     });
   } catch (e) {
@@ -37,6 +35,7 @@ export async function DELETE() {
   }
 
   // Clear the local session so the user is logged out after deletion.
+  const supabase = await createClient();
   await supabase.auth.signOut();
   return new NextResponse(null, { status: 204 });
 }
