@@ -4,6 +4,7 @@
 // browser's group mutations in lib/groupMutations.ts.
 
 import "server-only";
+import { env } from "./env";
 import { readFailure } from "./fetchError";
 import type {
   DashboardData,
@@ -33,7 +34,7 @@ type ApiRepo = {
   last_active: string;
 };
 
-const API_URL = process.env.TOKENMOTH_API_URL ?? process.env.NEXT_PUBLIC_TOKENMOTH_API_URL ?? "http://localhost:8080";
+const API_URL = env.apiUrl;
 
 
 function normalize(a: ApiRepo): RepoUsage {

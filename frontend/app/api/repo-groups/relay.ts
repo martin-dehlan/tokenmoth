@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { isBodilessStatus } from "@/lib/repoGroups";
+import { env } from "@/lib/env";
 
 // Shared by the /api/repo-groups proxy routes (#224).
 export const API =
-  process.env.TOKENMOTH_API_URL ?? process.env.NEXT_PUBLIC_TOKENMOTH_API_URL ?? "http://localhost:8080";
+  env.apiUrl;
 
 export async function token() {
   const supabase = await createClient();

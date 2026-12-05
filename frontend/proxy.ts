@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { defaultLocale, legalSlugs, locales } from "@/lib/i18n";
+import { publicEnv } from "@/lib/env.public";
 
 const LEGAL = new Set<string>(legalSlugs);
 // Every locale-prefixed legal path is public (e.g. /en/impressum, /de/agb).
@@ -13,8 +14,8 @@ export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    publicEnv.supabaseUrl,
+    publicEnv.supabaseAnonKey,
     {
       cookies: {
         getAll() {

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { env } from "@/lib/env";
 
 // Proxy → /v1/export with the user's JWT; passes through the download headers.
-const API = process.env.TOKENMOTH_API_URL ?? process.env.NEXT_PUBLIC_TOKENMOTH_API_URL ?? "http://localhost:8080";
+const API = env.apiUrl;
 
 export async function GET(req: NextRequest) {
   const supabase = await createClient();

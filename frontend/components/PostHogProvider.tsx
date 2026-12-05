@@ -5,9 +5,10 @@ import { PostHogProvider as PHProvider } from "posthog-js/react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { CONSENT_EVENT, readConsent } from "@/lib/consent";
+import { publicEnv } from "@/lib/env.public";
 
-const KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY;
-const HOST = process.env.NEXT_PUBLIC_POSTHOG_HOST ?? "https://eu.i.posthog.com";
+const KEY = publicEnv.posthogKey;
+const HOST = publicEnv.posthogHost;
 
 let initialized = false;
 

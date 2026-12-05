@@ -114,8 +114,6 @@ Rust stable (Cargo workspace in `backend/`).
 What the skills ask for and this app does not have, so nobody assumes it exists. Delete a
 line when it lands; delete the section when empty.
 
-- Env modules `lib/env.ts` / `lib/env.public.ts`; `process.env` is read in many files.
-- `.env.ci.example` (the CI build needs no env today).
 - Server-side `getUser()`: Route Handlers and pages call `getSession()` to forward the access
   token; the Rust API verifies the JWT.
 - ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
@@ -133,6 +131,7 @@ line when it lands; delete the section when empty.
 | user's server client / browser client | `frontend/lib/supabase/server.ts`, `frontend/lib/supabase/client.ts` |
 | data access (API calls) | `frontend/lib/data.ts` (server only); types `lib/types.ts`, formatters `lib/format.ts`, group mutations from the browser `lib/groupMutations.ts` |
 | token file | `frontend/app/globals.css` + `frontend/tailwind.config.ts` |
+| env modules | `frontend/lib/env.ts` (server only), `frontend/lib/env.public.ts` (literal `NEXT_PUBLIC_*` reads), schema in `frontend/lib/envSchema.ts` |
 | analytics | PostHog, `frontend/components/PostHogProvider.tsx`, consent in `frontend/lib/consent.ts` |
 
 ## Commands
@@ -145,11 +144,11 @@ cd frontend && npm install && npm run dev         # dashboard on :3000
 # backend (CI: test + build are gates, fmt + clippy advisory)
 cd backend && cargo fmt --check && cargo clippy --all-targets && cargo test --locked && cargo build --locked
 # frontend
-cd frontend && npm ci && npx tsc --noEmit && npm run build
+cd frontend && npm ci && npx tsc --noEmit && npm run build   # needs the env of .env.example (or: set -a; . ./.env.ci.example; set +a)
 # synced skills checks (run from frontend/, the scripts live in ../scripts)
 cd frontend && node ../scripts/check_web_ui_rules.mjs origin/main   # UI tokens, slop, icon labels (added lines)
 cd frontend && node ../scripts/check_web_release.mjs                # env names listed in .env.example
-cd frontend && node ../scripts/check_web_layers.mjs --all          # client/server boundary (CI runs it on every file)
+cd frontend && node ../scripts/check_web_layers.mjs --all --env-module lib/env.ts --env-module lib/env.public.ts   # client/server boundary, env reads only in the env modules
 cd frontend && python3 ../scripts/check_env.py --process-env --scripts-root ..   # no secret in a NEXT_PUBLIC_ value or a script's output
 python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)

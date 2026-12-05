@@ -73,6 +73,13 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install
         run: npm ci
+      # lib/envSchema.ts rejects a missing or malformed value at build time.
+      # .env.ci.example is committed: every name with a fake, schema-valid value.
+      # Real values live in Vercel, never here.
+      - name: stub env
+        run: |
+          test -f .env.ci.example || { echo "::error::frontend/.env.ci.example is missing"; exit 1; }
+          grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .env.ci.example >> "$GITHUB_ENV"
       - name: Typecheck
         run: npx tsc --noEmit
       - name: Test
@@ -93,12 +100,13 @@ jobs:
           node-version: "20"
       # Copies from the skills repo (scripts/, synced by sync.sh --stack web). They find the
       # Next.js app as the nearest package.json, so they run from frontend/.
-      # Every file, not only the diff (0 findings since #282): it also runs on pushes
+      # Every file, not only the diff (0 findings since #282; process.env only in the
+      # env modules since #283): it also runs on pushes
       # to main, which have no base ref, and checks old lines when a synced script
       # gains a rule.
       - name: web layers
         working-directory: frontend
-        run: node ../scripts/check_web_layers.mjs --all
+        run: node ../scripts/check_web_layers.mjs --all --env-module lib/env.ts --env-module lib/env.public.ts
       - name: ui rules (added lines)
         if: github.event_name == 'pull_request'
         working-directory: frontend
