@@ -10,7 +10,7 @@
 // /auth/callback, the session cookies on the starting host, plus the local
 // stack's auth config. What they cannot cover: production's redirect list and
 // Site URL. Those are settings in the Supabase dashboard that no test reads;
-// every host that serves the app must be on that list (docs/RUNBOOK.md).
+// every host that serves the app must be on that list (#298).
 //
 // The OAuth screen is replaced by an email link (session.ts,
 // startEmailSignIn): the app's button starts the flow, its authorize request
@@ -23,8 +23,12 @@ import { env } from "./env";
 
 const SIGNIN = "e2e-signin@tokenmoth.test";
 
-/** Clicks a sign-in button and returns the redirectTo the app sent to Supabase. */
+/**
+ * Clicks a sign-in button and returns the redirectTo the app sent to Supabase,
+ * which must point back at the host the visitor is on.
+ */
 async function appRedirectTo(page: Page, click: () => Promise<void>): Promise<string> {
+  const start = new URL(page.url()).origin;
   let redirectTo = "";
   await page.route(`${env.supabaseUrl}/auth/v1/authorize**`, (route) => {
     redirectTo = new URL(route.request().url()).searchParams.get("redirect_to") ?? "";
@@ -36,12 +40,14 @@ async function appRedirectTo(page: Page, click: () => Promise<void>): Promise<st
   // auth-js adds the id of the flow it started; the email flow brings its own.
   const u = new URL(redirectTo);
   u.searchParams.delete("sb_flow_id");
+  expect(u.origin, "redirectTo host").toBe(start);
   return u.toString();
 }
 
-/** Opens the sign-in mail and checks the code went to the callback on `origin` once. */
+/** Opens the sign-in mail and checks the code went to the callback on the starting host once. */
 async function finishSignIn(page: Page, context: BrowserContext, redirectTo: string) {
-  const origin = new URL(redirectTo).origin;
+  // The page's origin before the mail opens: the host the visitor started on.
+  const origin = new URL(page.url()).origin;
   const verifier = await startEmailSignIn(SIGNIN, redirectTo);
   await context.addCookies(
     verifier.map(({ name, value }) => ({ name, value, url: origin, sameSite: "Lax" as const })),
@@ -65,7 +71,8 @@ async function finishSignIn(page: Page, context: BrowserContext, redirectTo: str
   expect(cb.pathname, "callback path").toBe("/auth/callback");
   expect(hops.some((u) => new URL(u).pathname === "/login"), "no detour to /login").toBe(false);
 
-  // The session cookie sits host-only on the starting host (#192).
+  // The session cookie sits host-only on the starting host (#192). On loopback
+  // an IP host cannot carry a Domain; this bites once a hosted preview runs.
   const host = new URL(origin).hostname;
   const session = (await context.cookies(origin)).filter((c) => /^sb-.+-auth-token(\.\d+)?$/.test(c.name));
   expect(session.length, "session cookie").toBeGreaterThan(0);
