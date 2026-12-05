@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import BackfillCommand from "@/components/BackfillCommand";
+import { actionFailure } from "@/lib/fetchError";
 
 type Key = {
   id: string;
@@ -27,12 +28,17 @@ export default function KeyManager() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const r = await fetch("/api/keys", { cache: "no-store" });
-    if (r.ok) {
-      setKeys(await r.json());
-      setErr(null);
-    } else {
-      setErr(`${r.status}: ${await r.text()}`);
+    const failed = "Couldn't load your keys. Try reloading.";
+    try {
+      const r = await fetch("/api/keys", { cache: "no-store" });
+      if (r.ok) {
+        setKeys(await r.json());
+        setErr(null);
+      } else {
+        setErr(actionFailure("keys", { status: r.status, body: await r.text() }, failed));
+      }
+    } catch (e) {
+      setErr(actionFailure("keys", { thrown: e }, failed));
     }
     setLoading(false);
   }, []);
@@ -43,24 +49,34 @@ export default function KeyManager() {
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
-    const r = await fetch("/api/keys", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ label: label.trim() || null }),
-    });
-    if (r.ok) {
-      setCreated(await r.json());
-      setLabel("");
-      load();
-    } else {
-      setErr(`${r.status}: ${await r.text()}`);
+    const failed = "Couldn't create a key. Try again.";
+    try {
+      const r = await fetch("/api/keys", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: label.trim() || null }),
+      });
+      if (r.ok) {
+        setCreated(await r.json());
+        setLabel("");
+        load();
+      } else {
+        setErr(actionFailure("keys", { status: r.status, body: await r.text() }, failed));
+      }
+    } catch (e) {
+      setErr(actionFailure("keys", { thrown: e }, failed));
     }
   }
 
   async function revoke(id: string) {
-    const r = await fetch(`/api/keys/${id}/revoke`, { method: "POST" });
-    if (r.ok || r.status === 204) load();
-    else setErr(`${r.status}: ${await r.text()}`);
+    const failed = "Couldn't revoke the key. Try again.";
+    try {
+      const r = await fetch(`/api/keys/${id}/revoke`, { method: "POST" });
+      if (r.ok || r.status === 204) load();
+      else setErr(actionFailure("keys", { status: r.status, body: await r.text() }, failed));
+    } catch (e) {
+      setErr(actionFailure("keys", { thrown: e }, failed));
+    }
   }
 
   async function copy(text: string, tag: string) {

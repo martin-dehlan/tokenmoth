@@ -3,6 +3,7 @@
 // data when no API key is configured or the API is unreachable, so the
 // dashboard always renders.
 
+import { readFailure, UserFacingError } from "./fetchError";
 import { groupErrorMessage, type RepoGroup } from "./repoGroups";
 export type { RepoGroup };
 
@@ -71,14 +72,13 @@ export async function fetchRepos(accessToken: string, since = "30d"): Promise<Re
         repos: DEMO_REPOS,
         since,
         source: "demo",
-        error: `API responded ${res.status}, showing demo data`,
+        error: `${readFailure("repos", { status: res.status })}, showing demo data`,
       };
     }
     const data = (await res.json()) as { since: string; repos: ApiRepo[] };
     return { repos: data.repos.map(normalize), since: data.since, source: "live" };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "fetch failed";
-    return { repos: DEMO_REPOS, since, source: "demo", error: `${msg}, showing demo data` };
+    return { repos: DEMO_REPOS, since, source: "demo", error: `${readFailure("repos", { thrown: e })}, showing demo data` };
   }
 }
 
@@ -113,7 +113,7 @@ export async function mergeRepoGroup(group: string, repos: string[]): Promise<vo
     body: JSON.stringify({ group, repos }),
     redirect: "manual",
   });
-  if (!res.ok) throw new Error(groupErrorMessage(mutationStatus(res), "merge"));
+  if (!res.ok) throw new UserFacingError(groupErrorMessage(mutationStatus(res), "merge"));
 }
 
 export async function unmergeRepoGroup(group: string, member?: string): Promise<void> {
@@ -122,7 +122,7 @@ export async function unmergeRepoGroup(group: string, member?: string): Promise<
     method: "DELETE",
     redirect: "manual",
   });
-  if (!res.ok) throw new Error(groupErrorMessage(mutationStatus(res), "unmerge"));
+  if (!res.ok) throw new UserFacingError(groupErrorMessage(mutationStatus(res), "unmerge"));
 }
 
 // Without a session, middleware answers a mutation with a redirect to /login.
@@ -481,7 +481,7 @@ export async function fetchRepoSeries(
       `${API_URL}/v1/repos/${encodeURIComponent(name)}/series?since=${encodeURIComponent(since)}&tz=${encodeURIComponent(tz)}`,
       { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" },
     );
-    if (!res.ok) return demoSeries(name, since, `API responded ${res.status}, showing demo data`);
+    if (!res.ok) return demoSeries(name, since, `${readFailure("repo series", { status: res.status })}, showing demo data`);
     const data = (await res.json()) as { repo: string; since: string; points: ApiSeriesPoint[] };
     return {
       repo: data.repo,
@@ -490,8 +490,7 @@ export async function fetchRepoSeries(
       source: "live",
     };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "fetch failed";
-    return demoSeries(name, since, `${msg}, showing demo data`);
+    return demoSeries(name, since, `${readFailure("repo series", { thrown: e })}, showing demo data`);
   }
 }
 
@@ -505,12 +504,11 @@ export async function fetchAccountSeries(accessToken: string, since = "30d", tz 
       headers: { Authorization: `Bearer ${accessToken}` },
       cache: "no-store",
     });
-    if (!res.ok) return demoSeries("all repos", since, `API responded ${res.status}, showing demo data`);
+    if (!res.ok) return demoSeries("all repos", since, `${readFailure("series", { status: res.status })}, showing demo data`);
     const data = (await res.json()) as { since: string; points: ApiSeriesPoint[] };
     return { repo: "all repos", since: data.since, points: data.points.map(normalizePoint), source: "live" };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "fetch failed";
-    return demoSeries("all repos", since, `${msg}, showing demo data`);
+    return demoSeries("all repos", since, `${readFailure("series", { thrown: e })}, showing demo data`);
   }
 }
 
@@ -675,7 +673,7 @@ export async function fetchDashboard(accessToken: string, since = "30d", tz = "U
       headers: { Authorization: `Bearer ${accessToken}` },
       cache: "no-store",
     });
-    if (!res.ok) return errorDashboard(`the API responded with status ${res.status}`);
+    if (!res.ok) return errorDashboard(readFailure("dashboard", { status: res.status }));
     const d = await res.json();
     const t = d.trends;
     return {
@@ -724,8 +722,7 @@ export async function fetchDashboard(accessToken: string, since = "30d", tz = "U
       source: "live",
     };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "fetch failed";
-    return errorDashboard(msg);
+    return errorDashboard(readFailure("dashboard", { thrown: e }));
   }
 }
 

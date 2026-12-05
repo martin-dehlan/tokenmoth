@@ -31,6 +31,13 @@ export async function GET(request: NextRequest) {
       : "/";
 
   if (!code) {
+    // The provider or Supabase sends ?error=…&error_description=… when it
+    // refuses; that text goes to the log, the login page gets a fixed code.
+    const providerError = searchParams.get("error");
+    if (providerError) {
+      console.error("[auth/callback] provider error", providerError, searchParams.get("error_description") ?? "");
+      return redirect("/login?error=provider");
+    }
     return redirect("/login?error=missing_code");
   }
 
@@ -54,7 +61,9 @@ export async function GET(request: NextRequest) {
 
   const { error } = await supabase.auth.exchangeCodeForSession(code);
   if (error) {
-    return redirect(`/login?error=${encodeURIComponent(error.message)}`);
+    // Supabase's text stays in the log, never in the URL (invariant 5).
+    console.error("[auth/callback] exchangeCodeForSession failed", error.code ?? error.name, error.message);
+    return redirect("/login?error=exchange_failed");
   }
   // Carry the session cookies Supabase just wrote onto the relative redirect.
   return redirect(next, response);

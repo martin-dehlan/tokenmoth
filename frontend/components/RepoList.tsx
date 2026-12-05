@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import RepoBreaker from "./RepoBreaker";
 import RevealOnView from "./RevealOnView";
 import { RepoUsage, RepoGroup, INSTRUMENT_COLORS, mergeRepoGroup } from "@/lib/data";
+import { shownMessage } from "@/lib/fetchError";
 import { planMerge, groupOf, matchesRepoQuery, MAX_MERGE_REPOS } from "@/lib/repoGroups";
 
 type Sort = "tokens" | "sessions" | "recent";
@@ -82,7 +83,7 @@ export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; g
       resetMerge();
       startRefresh(() => router.refresh()); // re-fetch SSR data → folded rows appear
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Couldn't merge right now. Try again.");
+      setErr(shownMessage(e, "Couldn't merge right now. Try again."));
     } finally {
       setBusy(false);
     }

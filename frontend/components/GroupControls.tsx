@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { unmergeRepoGroup } from "@/lib/data";
+import { shownMessage } from "@/lib/fetchError";
 
 // Shown on a repo detail page when the repo is actually a GROUP (folds ≥1 raw
 // repo). Lets the user split the whole group back, or pull one member out (#224).
@@ -23,7 +24,7 @@ export default function GroupControls({ group, members }: { group: string; membe
       // buttons pending until the new data is in, then frees them.
       startRefresh(() => (redirectHome ? router.push("/") : router.refresh()));
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Couldn't unmerge right now. Try again.");
+      setErr(shownMessage(e, "Couldn't unmerge right now. Try again."));
     } finally {
       setBusy(false);
     }
@@ -84,7 +85,7 @@ export function MemberOfGroup({ repo, group }: { repo: string; group: string }) 
       await unmergeRepoGroup(group, repo);
       startRefresh(() => router.refresh());
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Couldn't unmerge right now. Try again.");
+      setErr(shownMessage(e, "Couldn't unmerge right now. Try again."));
     } finally {
       setBusy(false);
     }
