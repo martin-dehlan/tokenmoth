@@ -116,9 +116,6 @@ line when it lands; delete the section when empty.
 
 - Env modules `lib/env.ts` / `lib/env.public.ts`; `process.env` is read in many files.
 - `.env.ci.example` (the CI build needs no env today).
-- `import "server-only"`. `frontend/lib/data.ts` mixes server fetches (reads
-  `TOKENMOTH_API_URL`) with formatters and types that client components import, so
-  `check_web_layers.mjs` reports 6 findings and is not in CI.
 - Server-side `getUser()`: Route Handlers and pages call `getSession()` to forward the access
   token; the Rust API verifies the JWT.
 - ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
@@ -132,7 +129,7 @@ line when it lands; delete the section when empty.
 | Skills say | In TokenMoth |
 |---|---|
 | user's server client / browser client | `frontend/lib/supabase/server.ts`, `frontend/lib/supabase/client.ts` |
-| data access (API calls) | `frontend/lib/data.ts` |
+| data access (API calls) | `frontend/lib/data.ts` (server only); types `lib/types.ts`, formatters `lib/format.ts`, group mutations from the browser `lib/groupMutations.ts` |
 | token file | `frontend/app/globals.css` + `frontend/tailwind.config.ts` |
 | analytics | PostHog, `frontend/components/PostHogProvider.tsx`, consent in `frontend/lib/consent.ts` |
 
@@ -150,7 +147,7 @@ cd frontend && npm ci && npx tsc --noEmit && npm run build
 # synced skills checks (run from frontend/, the scripts live in ../scripts)
 cd frontend && node ../scripts/check_web_ui_rules.mjs origin/main   # UI tokens, slop, icon labels (added lines)
 cd frontend && node ../scripts/check_web_release.mjs                # env names listed in .env.example
-cd frontend && node ../scripts/check_web_layers.mjs origin/main     # client/server boundary (known findings, see above)
+cd frontend && node ../scripts/check_web_layers.mjs --all          # client/server boundary (CI runs it on every file)
 cd frontend && python3 ../scripts/check_env.py --process-env --scripts-root ..   # no secret in a NEXT_PUBLIC_ value or a script's output
 python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)

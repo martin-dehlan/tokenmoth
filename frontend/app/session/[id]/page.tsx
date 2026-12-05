@@ -3,7 +3,9 @@ import TopRail from "@/components/TopRail";
 import HookBreakdown from "@/components/HookBreakdown";
 import CostAnatomy from "@/components/CostAnatomy";
 import RevealOnView from "@/components/RevealOnView";
-import { fetchSession, fmtTokens, relativeTime, type HookOverhead } from "@/lib/data";
+import { fetchSession } from "@/lib/data";
+import { fmtTokens, relativeTime } from "@/lib/format";
+import type { HookOverhead } from "@/lib/types";
 import { PAGE_MAIN } from "@/lib/ui";
 import { createClient } from "@/lib/supabase/server";
 

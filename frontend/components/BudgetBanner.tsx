@@ -3,7 +3,8 @@
 import { useEffect } from "react";
 import posthog from "posthog-js";
 import Link from "next/link";
-import { fmtUsd, type Budget } from "@/lib/data";
+import { fmtUsd } from "@/lib/format";
+import type { Budget } from "@/lib/types";
 
 const PH = process.env.NEXT_PUBLIC_POSTHOG_KEY;
 

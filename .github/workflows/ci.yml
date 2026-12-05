@@ -93,8 +93,11 @@ jobs:
           node-version: "20"
       # Copies from the skills repo (scripts/, synced by sync.sh --stack web). They find the
       # Next.js app as the nearest package.json, so they run from frontend/.
-      # check_web_layers.mjs is not wired yet: lib/data.ts mixes server env reads with
-      # helpers that client components import (see CLAUDE.md, Not adopted yet).
+      # Every file, not only the diff: the app is at 0 findings since #282, so any
+      # client component that reaches lib/data.ts (server only) fails here.
+      - name: web layers
+        working-directory: frontend
+        run: node ../scripts/check_web_layers.mjs --all
       - name: ui rules (added lines)
         if: github.event_name == 'pull_request'
         working-directory: frontend

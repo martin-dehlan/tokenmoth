@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { unmergeRepoGroup } from "@/lib/data";
+import { unmergeRepoGroup } from "@/lib/groupMutations";
 import { shownMessage } from "@/lib/fetchError";
 
 // Shown on a repo detail page when the repo is actually a GROUP (folds ≥1 raw

@@ -1,5 +1,6 @@
 import RevealOnView from "./RevealOnView";
-import { ModelUsage, fmtTokens, modelColor } from "@/lib/data";
+import { fmtTokens, modelColor } from "@/lib/format";
+import type { ModelUsage } from "@/lib/types";
 
 // Models are a share-of-total, not a ranking — so render one stacked
 // composition bar + a compact legend instead of a stack of full-width bars

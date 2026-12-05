@@ -1,5 +1,5 @@
 import RevealOnView from "./RevealOnView";
-import { fmtTokens } from "@/lib/data";
+import { fmtTokens } from "@/lib/format";
 
 // Cost Anatomy (#152): decompose where a session's tokens actually went.
 // Every API call re-reads the full prior context, so cost splits into

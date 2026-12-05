@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { fmtTokens, type HookOverhead, type McpUsage } from "@/lib/data";
+import { fmtTokens } from "@/lib/format";
+import type { HookOverhead, McpUsage } from "@/lib/types";
 
 // Optimizer (#153/#154): what to act on, ordered by impact. Dead MCP servers
 // collapse into a single actionable line (they all read "0" — listing each as a

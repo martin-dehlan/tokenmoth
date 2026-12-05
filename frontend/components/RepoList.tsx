@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import RepoBreaker from "./RepoBreaker";
 import RevealOnView from "./RevealOnView";
-import { RepoUsage, RepoGroup, INSTRUMENT_COLORS, mergeRepoGroup } from "@/lib/data";
+import { INSTRUMENT_COLORS } from "@/lib/format";
+import { mergeRepoGroup } from "@/lib/groupMutations";
+import type { RepoUsage, RepoGroup } from "@/lib/types";
 import { shownMessage } from "@/lib/fetchError";
 import { planMerge, groupOf, matchesRepoQuery, MAX_MERGE_REPOS } from "@/lib/repoGroups";
 

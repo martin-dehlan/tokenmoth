@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { fmtUsd, type Budget } from "@/lib/data";
+import { fmtUsd } from "@/lib/format";
+import type { Budget } from "@/lib/types";
 import { actionFailure } from "@/lib/fetchError";
 
 // Plan & budget are one decision, not two settings (#audit): how you pay for
