@@ -41,6 +41,8 @@ export const env = {
   publishableKey: need("E2E_SUPABASE_PUBLISHABLE_KEY"),
   secretKey: need("E2E_SUPABASE_SECRET_KEY"),
   apiUrl: process.env.E2E_API_URL || "http://127.0.0.1:18080",
+  // The local stack's mail catcher ([local_smtp] in e2e/supabase/config.toml).
+  mailpitUrl: process.env.E2E_MAILPIT_URL || "http://127.0.0.1:55424",
   // Local stack only: the API's database and the HS256 fallback secret.
   databaseUrl: process.env.E2E_DATABASE_URL ?? "",
   jwtSecret: process.env.E2E_SUPABASE_JWT_SECRET ?? "",
@@ -57,7 +59,12 @@ const allowedHost = (host: string) =>
   LOOPBACK.has(host) || DEV_SUPABASE_REFS.some((ref) => host === `${ref}.supabase.co`);
 
 export function assertAllowedTarget() {
-  const urls = { E2E_BASE_URL: BASE_URL, E2E_SUPABASE_URL: env.supabaseUrl, E2E_API_URL: env.apiUrl };
+  const urls = {
+    E2E_BASE_URL: BASE_URL,
+    E2E_SUPABASE_URL: env.supabaseUrl,
+    E2E_API_URL: env.apiUrl,
+    E2E_MAILPIT_URL: env.mailpitUrl,
+  };
   if (env.databaseUrl) Object.assign(urls, { E2E_DATABASE_URL: env.databaseUrl });
   for (const [name, url] of Object.entries(urls)) {
     const u = new URL(url);

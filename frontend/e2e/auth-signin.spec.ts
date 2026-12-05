@@ -1,0 +1,129 @@
+// #298: one sign-in lands the visitor signed in, on the host it started from.
+//
+// Production asked Supabase to return to a callback host that was not on its
+// redirect list; Supabase fell back to the Site URL (another host, `/?code=`),
+// nothing exchanged the code there, and the visitor had to sign in a second
+// time.
+//
+// What these rows cover: the app side, i.e. the redirectTo each sign-in button
+// builds (read from the app's own authorize request), the code exchange in
+// /auth/callback, the session cookies on the starting host, plus the local
+// stack's auth config. What they cannot cover: production's redirect list and
+// Site URL. Those are settings in the Supabase dashboard that no test reads;
+// every host that serves the app must be on that list (#298).
+//
+// The OAuth screen is replaced by an email link (session.ts,
+// startEmailSignIn): the app's button starts the flow, its authorize request
+// is answered with 204 so the browser stays put, and the redirectTo it carried
+// goes into a PKCE email sign-in instead.
+import { expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, shot } from "./fixtures";
+import { ensureUser, startEmailSignIn, emailLink } from "./session";
+import { env } from "./env";
+
+const SIGNIN = "e2e-signin@tokenmoth.test";
+
+/**
+ * Clicks a sign-in button and returns the redirectTo the app sent to Supabase,
+ * which must point back at the host the visitor is on.
+ */
+async function appRedirectTo(page: Page, click: () => Promise<void>): Promise<string> {
+  const start = new URL(page.url()).origin;
+  let redirectTo = "";
+  await page.route(`${env.supabaseUrl}/auth/v1/authorize**`, (route) => {
+    redirectTo = new URL(route.request().url()).searchParams.get("redirect_to") ?? "";
+    return route.fulfill({ status: 204 });
+  });
+  await click();
+  await expect.poll(() => redirectTo, { message: "the app's authorize request" }).not.toBe("");
+  await page.unroute(`${env.supabaseUrl}/auth/v1/authorize**`);
+  // auth-js adds the id of the flow it started; the email flow brings its own.
+  const u = new URL(redirectTo);
+  u.searchParams.delete("sb_flow_id");
+  expect(u.origin, "redirectTo host").toBe(start);
+  return u.toString();
+}
+
+/** Opens the sign-in mail and checks the code went to the callback on the starting host once. */
+async function finishSignIn(page: Page, context: BrowserContext, redirectTo: string) {
+  // The page's origin before the mail opens: the host the visitor started on.
+  const origin = new URL(page.url()).origin;
+  const verifier = await startEmailSignIn(SIGNIN, redirectTo);
+  await context.addCookies(
+    verifier.map(({ name, value }) => ({ name, value, url: origin, sameSite: "Lax" as const })),
+  );
+
+  const codeHops: string[] = [];
+  const hops: string[] = [];
+  page.on("request", (r) => {
+    if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
+    hops.push(r.url());
+    if (new URL(r.url()).searchParams.has("code")) codeHops.push(r.url());
+  });
+
+  await page.goto(await emailLink(SIGNIN));
+
+  // Supabase accepted the callback: the code went to /auth/callback on the
+  // starting host, never to the Site URL fallback (`/?code=`).
+  expect(codeHops.length, "one code redirect").toBe(1);
+  const cb = new URL(codeHops[0]);
+  expect(cb.origin, "callback host").toBe(origin);
+  expect(cb.pathname, "callback path").toBe("/auth/callback");
+  expect(hops.some((u) => new URL(u).pathname === "/login"), "no detour to /login").toBe(false);
+
+  // The session cookie sits host-only on the starting host (#192). On loopback
+  // an IP host cannot carry a Domain; this bites once a hosted preview runs.
+  const host = new URL(origin).hostname;
+  const session = (await context.cookies(origin)).filter((c) => /^sb-.+-auth-token(\.\d+)?$/.test(c.name));
+  expect(session.length, "session cookie").toBeGreaterThan(0);
+  for (const c of session) expect(c.domain, `${c.name} host-only`).toBe(host);
+  return origin;
+}
+
+test.describe("sign-in", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("S1 · one sign-in from the landing page's sign-in link lands on the dashboard", async ({ page, context }) => {
+    await ensureUser(SIGNIN);
+    await page.goto("/");
+    await page.getByRole("link", { name: /sign in/i }).first().click();
+    await expect(page).toHaveURL(/\/login$/);
+
+    const redirectTo = await appRedirectTo(page, () =>
+      page.getByRole("button", { name: "Continue with GitHub" }).click(),
+    );
+    expect(new URL(redirectTo).pathname).toBe("/auth/callback");
+    expect(new URL(redirectTo).searchParams.get("next")).toBe("/");
+
+    const origin = await finishSignIn(page, context, redirectTo);
+    await expect(page).toHaveURL(`${origin}/`);
+    await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
+    await expect(page.locator('a[href="/login"]')).toHaveCount(0);
+    await shot(page, "1-signed-in-once.png");
+
+    // And it stays that way on the next requests.
+    await page.goto("/settings");
+    await expect(page).toHaveURL(/\/settings$/);
+    await page.goto("/");
+    await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
+  });
+
+  test("S2 · one sign-in from the landing page's get-key button lands on onboarding", async ({ page, context }) => {
+    await ensureUser(SIGNIN);
+    await page.goto("/");
+
+    const redirectTo = await appRedirectTo(page, () =>
+      page.getByRole("button", { name: "Get your key with GitHub" }).click(),
+    );
+    expect(new URL(redirectTo).pathname).toBe("/auth/callback");
+    expect(new URL(redirectTo).searchParams.get("next")).toBe("/onboarding");
+
+    const origin = await finishSignIn(page, context, redirectTo);
+    await expect(page).toHaveURL(`${origin}/onboarding`);
+    await shot(page, "2-onboarding-once.png");
+
+    // Signed in: a gated page opens instead of sending the visitor to /login.
+    await page.goto("/settings");
+    await expect(page).toHaveURL(/\/settings$/);
+  });
+});

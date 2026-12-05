@@ -80,3 +80,68 @@ export async function mintSession(email: string): Promise<MintedSession> {
     cookies: [...jar].map(([name, value]) => ({ name, value })),
   };
 }
+
+// One real sign-in through the app's own callback (#298): the PKCE flow the
+// login page starts, with an email link standing in for the OAuth screen.
+//
+//   1. @supabase/ssr signInWithOtp({ emailRedirectTo }) with an in-memory jar:
+//      the same library and storage key as the login page's browser client, so
+//      the jar holds the code verifier cookie the callback needs
+//   2. the local stack's Mailpit catches the mail; the spec opens its link,
+//      Supabase verifies it and redirects to emailRedirectTo with ?code=
+//   3. /auth/callback exchanges the code and sets the session cookies
+//
+// The local stack only: the mail must reach the loopback Mailpit on the e2e
+// allow list (env.ts). A hosted project would send real mail and never fill it.
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+export async function startEmailSignIn(email: string, redirectTo: string) {
+  if (!LOOPBACK_HOSTS.has(new URL(env.supabaseUrl).hostname)) {
+    throw new Error("e2e: email sign-in runs on the local stack only (its mail goes to the local Mailpit)");
+  }
+  const del = await fetch(`${env.mailpitUrl}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`, {
+    method: "DELETE",
+  });
+  if (!del.ok) throw new Error(`e2e: Mailpit did not clear old mail (${del.status}); is it on ${env.mailpitUrl}?`);
+  const jar = new Map<string, string>();
+  const ssr = createServerClient(env.supabaseUrl, env.publishableKey, {
+    cookies: {
+      getAll: () => [...jar].map(([name, value]) => ({ name, value })),
+      setAll: (list) => {
+        for (const { name, value } of list) {
+          if (value) jar.set(name, value);
+          else jar.delete(name);
+        }
+      },
+    },
+  });
+  const { error } = await ssr.auth.signInWithOtp({
+    email,
+    options: { emailRedirectTo: redirectTo, shouldCreateUser: false },
+  });
+  if (error) throw new Error(`e2e: signInWithOtp failed for ${email}: ${error.message}`);
+  // supabase-js keeps the verifier under several names (one per flow plus the
+  // classic key); the callback reads whichever it needs, so all of them go.
+  const verifier = [...jar].filter(([name]) => name.endsWith("-code-verifier"));
+  if (verifier.length === 0) throw new Error("e2e: no code verifier cookie after signInWithOtp");
+  return verifier.map(([name, value]) => ({ name, value }));
+}
+
+/** The sign-in link of the mail to `email` from the local Mailpit (startEmailSignIn cleared older ones). */
+export async function emailLink(email: string): Promise<string> {
+  const q = encodeURIComponent(`to:"${email}"`);
+  for (let i = 0; i < 50; i++) {
+    const list = (await (await fetch(`${env.mailpitUrl}/api/v1/search?query=${q}&limit=1`)).json()) as {
+      messages?: { ID: string }[];
+    };
+    const id = list.messages?.[0]?.ID;
+    if (id) {
+      const msg = (await (await fetch(`${env.mailpitUrl}/api/v1/message/${id}`)).json()) as { HTML?: string };
+      const href = msg.HTML?.match(/href="([^"]*\/auth\/v1\/verify[^"]*)"/)?.[1];
+      if (!href) throw new Error("e2e: the sign-in mail has no verify link");
+      return href.replace(/&amp;/g, "&");
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`e2e: no sign-in mail for ${email} in Mailpit`);
+}

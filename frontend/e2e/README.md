@@ -42,10 +42,32 @@ ES256 JWT that the API verifies through the project's JWKS, as in production.
 Each run resets the accounts' API data (`DELETE /v1/me`) and seeds it through
 the real ingest path (`POST /v1/keys`, then `POST /v1/telemetry`).
 
+### One real sign-in (S1, S2)
+
+`auth-signin.spec.ts` signs in once through the app's own `/auth/callback`
+(#298), from both entry points on the landing page: the "sign in" link and
+`/login` (S1, lands on `/`) and the "Get your key" button (S2, lands on
+`/onboarding`). The row clicks the app's GitHub button and answers its
+authorize request with 204, so it reads the exact `redirectTo` the app built.
+An email link stands in for the OAuth screen: `signInWithOtp` from
+`@supabase/ssr` with that `redirectTo` writes the PKCE code verifier cookies,
+the local Mailpit (`:55424`) catches the mail, and the browser opens its link.
+A row fails when the code goes anywhere but `/auth/callback` on the starting
+host, or when the visitor is not signed in there after that one attempt.
+
+It covers the app side and the local stack's config. **It does not check
+production's redirect list or Site URL**: those are Supabase dashboard
+settings, and every host that serves the app must be on that list. Locally,
+Supabase also accepts any callback on the Site URL's hostname (`127.0.0.1`).
+
+Local `[auth.rate_limit] email_sent` is raised so reruns are not blocked; a
+stack started before that change needs `npm run e2e:stop && npm run e2e:stack`.
+Email sign-in refuses to run against anything but a loopback Supabase.
+
 ## Never production
 
 `env.ts` runs only against an allow list: `E2E_BASE_URL`, `E2E_SUPABASE_URL`,
-`E2E_API_URL` and `E2E_DATABASE_URL` must be loopback hosts (the local stack).
+`E2E_API_URL`, `E2E_DATABASE_URL` and `E2E_MAILPIT_URL` must be loopback hosts (the local stack).
 A hosted dev project joins the list (`DEV_SUPABASE_REFS`) once one exists. In
 local mode it also refuses a frontend env file that `next build` would load
 (`.env`, `.env.local`, `.env.production*`) when it names production or sets a
