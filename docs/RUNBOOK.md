@@ -124,8 +124,9 @@ the CLI output.
    curl -o /dev/null -w '%{http_code}' https://api.tokenmoth.com/v1/repos  # 401
    curl -sI https://app.tokenmoth.com/login | grep -iE '^(HTTP|location)'  # 308, https://tokenmoth.com/login
    # Auth config: site_url https://tokenmoth.com, uri_allow_list has https://tokenmoth.com/**
-   curl -s -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-     https://api.supabase.com/v1/projects/<ref>/config/auth | jq '{site_url, uri_allow_list}'
+   # (the header comes on stdin, so the token never shows in `ps`)
+   curl -s -H @- https://api.supabase.com/v1/projects/<ref>/config/auth \
+     <<<"Authorization: Bearer $SUPABASE_ACCESS_TOKEN" | jq '{site_url, uri_allow_list}'
    ```
    Sign in once on `tokenmoth.com` and confirm that data shows and a new session arrives.
 
@@ -139,8 +140,8 @@ the CLI output.
   sign in twice (#298). A new host either redirects to `tokenmoth.com` or goes on
   the redirect list first. Preview and deployment URLs are view-only: sign-in there
   falls back to `tokenmoth.com`, and no `*.vercel.app` wildcard goes on the list.
-  `https://app.tokenmoth.com/**` stays on the list only for the move (December
-  2026); remove it once nothing links to `app.` any more.
+  `https://app.tokenmoth.com/**` stays on the list only for the switch from
+  `app.` to the apex (#298, December 2026); a new project never gets it; remove it once nothing links to `app.` any more.
 - Use the Supabase **session pooler** (`:5432`). The pooler caps clients at 15, so
   keep `TOKENMOTH_DB_MAX_CONN` small.
 - The API connects as the owner of the tables. RLS is on for every app table
