@@ -66,5 +66,7 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   // Run on everything except static assets, the login page, and the auth routes.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|login|auth/|.*\\.(?:svg|png|jpg|ico)$).*)"],
+  // Image files only at the root (public/ and app/icon.svg have no subfolders):
+  // `.*\.png$` also skipped dynamic pages such as /repo/<name>.png (#291).
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|login|auth/|[^/]*\\.(?:svg|png|jpg|ico)$).*)"],
 };

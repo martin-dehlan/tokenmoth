@@ -29,11 +29,11 @@ test.describe("revoked session", () => {
       })),
     );
 
-    // proxy.ts skips paths ending in .png (its static-file exclusion), so on
-    // this page the server's own check is the only gate. Signed in, it shows
-    // live data.
-    const unproxied = "/repo/v1-probe.png";
-    await page.goto(unproxied);
+    // Until #291 proxy.ts skipped paths ending in .png, so on this page the
+    // server's own check was the only gate (V1 failed on getSession() here).
+    // Since #291 the proxy covers it too. Signed in, it shows live data.
+    const dotted = "/repo/v1-probe.png";
+    await page.goto(dotted);
     await expect(page.getByText(/tokens · last/i).first()).toBeVisible();
     await expect(page.getByText(/demo mode/i)).toHaveCount(0);
 
@@ -56,15 +56,14 @@ test.describe("revoked session", () => {
     });
     test.info().annotations.push({ type: "api-alone", description: String(api.status) });
 
-    // First request after the revoke, on the page proxy.ts skips (any proxied
-    // request would clear the cookies first). getSession() forwarded the
-    // revoked token here and the page showed live data; getUser() refuses it.
-    // Once the proxy matcher covers this path too, it redirects to /login.
-    await page.goto(unproxied);
+    // First request after the revoke, on that page: it redirects to /login
+    // (proxy, since #291) or, if the proxy ever skips it again, shows "not
+    // signed in" (getUser() in the page, #284). Never live data.
+    await page.goto(dotted);
     if (!/\/login/.test(page.url())) {
       await expect(page.getByText(/not signed in/i).first()).toBeVisible();
     }
-    await shot(page, "1-revoked-unproxied.png");
+    await shot(page, "1-revoked-dotted.png");
 
     await page.goto("/");
     await expect(page.locator('a[href="/login"]').first()).toBeVisible();
