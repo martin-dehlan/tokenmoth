@@ -46,7 +46,8 @@ session:
 
 - `Needs owner: <secret|review|decision|device> - <what exactly>` when only the owner can unblock
   you: a value or login only they have, a PR that waits for their review or merge, a product or
-  taste choice, a check on a real device or in an account only they have. Steps it gives the
+  taste choice, a check on a real device or in an account only they have. A `secret` names each
+  variable as the code reads it and its file (git-workflow, *Env files*). Steps it gives the
   owner in a console follow git-workflow *owner-steps*: each screen's deep link and account,
   labels as on screen, no step that waits.
 - `Done: <merged PR link or "no PR"> - <one sentence>` when nothing waits for the owner. An open
