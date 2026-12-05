@@ -91,9 +91,20 @@ export async function mintSession(email: string): Promise<MintedSession> {
 //      Supabase verifies it and redirects to emailRedirectTo with ?code=
 //   3. /auth/callback exchanges the code and sets the session cookies
 //
-// The local stack only: Mailpit is on the e2e allow list (env.ts).
+// The local stack only: the mail must reach the loopback Mailpit on the e2e
+// allow list (env.ts). A hosted project would send real mail and never fill it.
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const mailSince = new Map<string, number>();
+
 export async function startEmailSignIn(email: string, redirectTo: string) {
-  await fetch(`${env.mailpitUrl}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`, { method: "DELETE" });
+  if (!LOOPBACK_HOSTS.has(new URL(env.supabaseUrl).hostname)) {
+    throw new Error("e2e: email sign-in runs on the local stack only (its mail goes to the local Mailpit)");
+  }
+  const del = await fetch(`${env.mailpitUrl}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`, {
+    method: "DELETE",
+  });
+  if (!del.ok) throw new Error(`e2e: Mailpit did not clear old mail (${del.status}); is it on ${env.mailpitUrl}?`);
+  mailSince.set(email, Date.now() - 1000);
   const jar = new Map<string, string>();
   const ssr = createServerClient(env.supabaseUrl, env.publishableKey, {
     cookies: {
@@ -118,14 +129,16 @@ export async function startEmailSignIn(email: string, redirectTo: string) {
   return verifier.map(([name, value]) => ({ name, value }));
 }
 
-/** The sign-in link of the newest mail to `email` in the local Mailpit. */
+/** The sign-in link of the mail to `email` sent after startEmailSignIn, from the local Mailpit. */
 export async function emailLink(email: string): Promise<string> {
   const q = encodeURIComponent(`to:"${email}"`);
+  const since = mailSince.get(email) ?? 0;
   for (let i = 0; i < 50; i++) {
     const list = (await (await fetch(`${env.mailpitUrl}/api/v1/search?query=${q}&limit=1`)).json()) as {
-      messages?: { ID: string }[];
+      messages?: { ID: string; Created: string }[];
     };
-    const id = list.messages?.[0]?.ID;
+    const m = list.messages?.[0];
+    const id = m && Date.parse(m.Created) >= since ? m.ID : undefined;
     if (id) {
       const msg = (await (await fetch(`${env.mailpitUrl}/api/v1/message/${id}`)).json()) as { HTML?: string };
       const href = msg.HTML?.match(/href="([^"]*\/auth\/v1\/verify[^"]*)"/)?.[1];
