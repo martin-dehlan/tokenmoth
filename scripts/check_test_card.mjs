@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// skills@d82f16f (managed by skills/sync.sh, edit it there)
+// skills@25474e4 (managed by skills/sync.sh, edit it there)
 // check_test_card.mjs: a milestone's test card hands the owner only what no browser run can check.
 // Card format and owner reasons: web-release references/test-plan.md, section 4.
 //
@@ -36,6 +36,24 @@
 //      word anywhere in the row ("two browser windows", a URL), so a bash block on a row that
 //      says "Windows PC" passes; a PS prompt span lets a bash block in the same row pass; and a
 //      machine named on an unindented continuation line, which ends the row.
+//   7. Owner steps the owner can do now, each console screen with its deep link and account
+//      (git-workflow references/owner-steps.md, rules 2 and 3). In an owner row (not taste) or
+//      its indented lines, outside code blocks: the row's steps (the text after "(owner: ...):",
+//      not its title) or a numbered step fails when it starts with "Wait", "Waits", "Waiting",
+//      "Warte", "Warten", "Wartet", or with "Once", "After" or "Sobald" and the line has both a
+//      merge word (merged, merging, merges, gemerged, gemergt) and a PR reference (#42, PR,
+//      pull request, a /pull/ URL). A screen title "**Screen <n> · <name>**" needs an http(s)
+//      URL on its title line and an "Account:" line (bold or not; "Account: not known yet, step
+//      1 finds it" counts) before the next title or the row's end, unless the title line has no
+//      URL and says "on the" or "on your" (a device or desktop app screen; the marker stays
+//      English like "Screen" and "Account:"). Known misses: a screen title or marker in another
+//      language ("Bildschirm 1", "auf dem iPhone" fails as a console screen), a wait worded
+//      otherwise ("As soon as ...", "Nachdem #42 gemergt ist", "When the deploy is done"), a
+//      wait on something that is no PR ("Once the build is merged"), a step that waits in the
+//      middle of its line, a console title that says "on the" or "on your" ("· on the Supabase
+//      dashboard" skips the deep-link and Account checks, which is why "in the" is not a device
+//      marker), a URL on the title that is not the deep link, and an "Account:" line that names
+//      no real login.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -69,7 +87,7 @@ const isFile = (p) => { try { return statSync(p).isFile(); } catch { return fals
 
 const errors = [];
 const lines = text.split(/\r?\n/);
-const PLACEHOLDER = /<(url|sha|case|reason|steps|what must show|what it asserts|link[^>]*|n|file|list|milestone|spec)>/i;
+const PLACEHOLDER = /<(url|sha|case|reason|steps|what must show|what it asserts|link(?:[ ,.…][^>]*)?|deep link(?:[ ,.…][^>]*)?|login(?:[ ,.…][^>]*)?|n|file|list|milestone|spec)>/i;
 const ROW = /^\s*(?:[-*+]|\d+[.)])\s+\[( |x|X)\]\s+(.*)$/;
 const WHO = /\((agent|owner):\s*([^)]*)\)/i;
 let run = false, agent = 0, owner = 0, taste = 0, fence = false;
@@ -237,8 +255,42 @@ const promptSpan = (l) => {
   return null;
 };
 const addCommand = (c) => { if (!c) return; block.cmd ??= c.cmd; if (c.machine) block.machine = true; };
+// rule 7: steps that wait, and screen blocks without their deep link or account
+const WAIT = /^(?:wait(?:ing|s)?|warte[nt]?)\b(?![*_\s]*on\s*[*_]*:)/i; // "**Waits on:**" is the marker rule 3 asks for
+const WAIT_MERGE = /^(?:once|after|sobald)\b/i;
+const MERGE = /\b(?:merg(?:ed|ing|es)|gemerg(?:ed|t))\b/i;
+const PR_REF = /#\d+|\bPR\b|\bpull request\b|\/pull\/\d+/i;
+const STEP = /^\s*\d+[.)]\s+(?!\[[ xX]\])(.*)$/;
+const SCREEN = /^\s*\*\*Screen\s+\d+\s*·[^*]*\*\*(.*)$/i;
+const DEEP_LINK = /https?:\/\/[^\s<>]/;
+const DEVICE = /\bon (?:the|your)\b/i;
+const ACCOUNT = /^\s*(?:\*\*|__)?Account:(?:\*\*|__)?\s*\S/i;
+const waits = (at, t) => {
+  const s = t.replace(/^[\s*_"'„“]+/, "");
+  if (WAIT.test(s) || (WAIT_MERGE.test(s) && MERGE.test(s) && PR_REF.test(s))) errors.push(`${at}: owner step waits ("${s.slice(0, 40)}"); a step is what the owner can do now: put the PR or issue it waits on in a "**Waits on:** <link>" line above the steps, or fold a wait inside the flow into the checkpoint ("✓ after up to two minutes the status says ...")`);
+};
+let screen = null; // { at, account } of the console screen being read
+const endScreen = () => {
+  if (screen && !screen.account) errors.push(`${screen.at}: screen block has no "Account:" line; name the login the owner signs in with, or write "Account: not known yet, step 1 finds it" and make step 1 find it out`);
+  screen = null;
+};
+const ownerLine = (line, at) => {
+  const sc = line.match(SCREEN);
+  if (sc) {
+    endScreen();
+    const url = DEEP_LINK.test(sc[1]);
+    if (!url && DEVICE.test(sc[1])) return;
+    if (!url) errors.push(`${at}: screen block has no deep link on its title line; put the URL of that exact page there, project ref or service id filled in (a device screen says "· on the <device>")`);
+    screen = { at, account: false };
+    return;
+  }
+  if (screen && ACCOUNT.test(line)) screen.account = true;
+  const step = line.match(STEP);
+  if (step) waits(at, step[1]);
+};
 const endBlock = () => {
   if (block?.cmd && !block.machine && !MACHINE.test(block.text)) errors.push(`${block.at}: owner row has a command (${block.cmd}) and names no machine; put it in a block tagged with the shell of the machine the owner is at (powershell on Windows, zsh on a Mac), or give the web UI steps instead`);
+  endScreen();
   block = null;
 };
 
@@ -255,6 +307,7 @@ lines.forEach((line, i) => {
   } else if (block && !fence) {
     block.text += `\n${line}`;
     addCommand(promptSpan(line));
+    ownerLine(line, at);
   }
   if (fenceLine) { fence = !fence; if (!fence) consoleFence = false; return; }
   if (fence) return;
@@ -272,6 +325,7 @@ lines.forEach((line, i) => {
   if (who[1].toLowerCase() === "owner" && who[2].trim().split(/[\s,;]/)[0].toLowerCase() !== "taste") {
     block = { at, text: row[2], cmd: null, machine: false };
     addCommand(promptSpan(row[2]));
+    waits(at, row[2].slice(who.index + who[0].length).replace(/^\s*[:\-–—]\s*/, ""));
   }
   const kind = who[1].toLowerCase(), value = who[2].trim();
   if (kind === "agent") {

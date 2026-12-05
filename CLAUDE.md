@@ -46,7 +46,9 @@ session:
 
 - `Needs owner: <secret|review|decision|device> - <what exactly>` when only the owner can unblock
   you: a value or login only they have, a PR that waits for their review or merge, a product or
-  taste choice, a check on a real device or in an account only they have.
+  taste choice, a check on a real device or in an account only they have. Steps it gives the
+  owner in a console follow git-workflow *owner-steps*: each screen's deep link and account,
+  labels as on screen, no step that waits.
 - `Done: <merged PR link or "no PR"> - <one sentence>` when nothing waits for the owner. An open
   PR is `Needs owner: review`, not `Done`; one that changes a page beyond its copy adds its
   preview: `Needs owner: review - <PR link>, preview <URL>`. A merged change that should ship is
@@ -119,6 +121,11 @@ line when it lands; delete the section when empty.
 - A component library (`components/ui/`, shadcn).
 - `lib/queries/<domain>.ts` and kebab-case lib files: reads stay in `lib/data.ts` (server
   only, invariant 4), and lib files are camelCase (`lib/groupMutations.ts`).
+- `store/facts.json`: TokenMoth sells nothing (paid plans dropped in dc1e1a6; only the unused
+  billing columns of migration 0011 remain), so there are no prices to check and
+  `scripts/check_prices.py` is synced but not run. The Claude plan prices in
+  `components/PlanBudget.tsx` are Anthropic's, in the signed-in app only. A paid plan brings the
+  facts file and the check.
 - Test cards in the repo: `scripts/check_test_card.mjs` is synced but not in CI, because owner
   cards live in issue and PR comments, not in files.
 
@@ -149,6 +156,7 @@ cd frontend && node ../scripts/check_web_release.mjs                # env names 
 cd frontend && node ../scripts/check_web_layers.mjs --all --env-module lib/env.ts --env-module lib/env.public.ts   # client/server boundary, env reads only in the env modules
 cd frontend && python3 ../scripts/check_env.py --process-env --scripts-root ..   # no secret in a NEXT_PUBLIC_ value or a script's output
 python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
+python3 scripts/check_prices.py <built page.html>                 # only once TokenMoth sells something: prices, plans, trials = store/facts.json
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)
 bash <skills>/sync.sh --check --stack web .       # scripts still match the skills repo
 <skills>/upgrade-app.sh --stack web .             # no root package.json, so the stack is passed
