@@ -225,13 +225,20 @@ async fn repo_aliases_one_group_per_repo_and_cascades_on_user_delete() {
 const TEST_JWT_SECRET: &str = "db-tests-jwt-secret";
 
 /// AppState over a test pool. HS256 JWTs are verified with TEST_JWT_SECRET.
+/// The session check is off: a plain test database has no `auth` schema. The
+/// `session_check_*` tests turn it on over a stub `auth.sessions`.
 pub(crate) fn app(pool: &PgPool) -> Router {
+    app_with(pool, false)
+}
+
+fn app_with(pool: &PgPool, check_sessions: bool) -> Router {
     // Every test sets the same value, so parallel tests can't disagree.
     std::env::set_var("SUPABASE_JWT_SECRET", TEST_JWT_SECRET);
     router(AppState {
         db: pool.clone(),
         rate: Arc::new(RateLimiter::per_minute(10_000.0)),
         jwks: Arc::new(Vec::new()),
+        check_sessions,
     })
 }
 
@@ -916,5 +923,165 @@ async fn repo_groups_are_isolated_between_users() {
     assert_eq!(ra["repos"].as_array().unwrap().len(), 1);
     assert_eq!(repo_row(&ra, "moth").unwrap()["sessions"], 3);
 
+    db.drop_db().await;
+}
+
+// ---- Session check (#294): a JWT whose Supabase session is gone is refused ---
+
+/// The columns of Supabase's `auth.sessions` that the session check reads.
+async fn auth_sessions_stub(pool: &PgPool) {
+    for q in [
+        "create schema if not exists auth",
+        "create table auth.sessions (id uuid primary key, user_id uuid not null, not_after timestamptz)",
+    ] {
+        sqlx::query(q).execute(pool).await.unwrap();
+    }
+}
+
+async fn add_session(
+    pool: &PgPool,
+    sid: uuid::Uuid,
+    uid: uuid::Uuid,
+    not_after: Option<DateTime<Utc>>,
+) {
+    sqlx::query("insert into auth.sessions (id, user_id, not_after) values ($1, $2, $3)")
+        .bind(sid)
+        .bind(uid)
+        .bind(not_after)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A dashboard JWT for Supabase user `sub`, with `session_id` set to `sid`
+/// (a JSON value, so a test can send a malformed one) or left out.
+fn session_jwt(sub: uuid::Uuid, sid: Option<serde_json::Value>) -> String {
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    let mut claims = serde_json::json!({
+        "sub": sub.to_string(),
+        "aud": "authenticated",
+        "exp": 9_999_999_999u64,
+    });
+    if let Some(sid) = sid {
+        claims["session_id"] = sid;
+    }
+    encode(
+        &Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn session_check_rejects_a_revoked_session() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    auth_sessions_stub(&db.pool).await;
+    let app = app_with(&db.pool, true);
+    let (uid, sid) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    add_session(&db.pool, sid, uid, None).await;
+    let jwt = session_jwt(uid, Some(serde_json::json!(sid.to_string())));
+
+    for uri in ["/v1/me", "/v1/repos?since=all"] {
+        let (s, _) = call(&app, "GET", uri, Some(&jwt), None).await;
+        assert_eq!(s, StatusCode::OK, "{uri} with a live session");
+    }
+
+    // Sign-out everywhere / admin revoke: Supabase deletes the session row.
+    sqlx::query("delete from auth.sessions where id = $1")
+        .bind(sid)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for uri in ["/v1/me", "/v1/repos?since=all", "/v1/repo-groups"] {
+        let (s, _) = call(&app, "GET", uri, Some(&jwt), None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{uri} after the revoke");
+    }
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn session_check_rejects_tokens_without_a_live_session_of_their_user() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    auth_sessions_stub(&db.pool).await;
+    let app = app_with(&db.pool, true);
+    let uid = uuid::Uuid::new_v4();
+    let (other_users, expired) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    add_session(&db.pool, other_users, uuid::Uuid::new_v4(), None).await;
+    add_session(
+        &db.pool,
+        expired,
+        uid,
+        Some(Utc::now() - Duration::minutes(1)),
+    )
+    .await;
+
+    for (case, sid) in [
+        ("no session_id claim", None),
+        (
+            "malformed session_id",
+            Some(serde_json::json!("not-a-uuid")),
+        ),
+        (
+            "unknown session",
+            Some(serde_json::json!(uuid::Uuid::new_v4().to_string())),
+        ),
+        (
+            "another user's session",
+            Some(serde_json::json!(other_users.to_string())),
+        ),
+        (
+            "session past not_after",
+            Some(serde_json::json!(expired.to_string())),
+        ),
+    ] {
+        let (s, body) = call(&app, "GET", "/v1/me", Some(&session_jwt(uid, sid)), None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{case}");
+        assert_eq!(body, serde_json::Value::Null, "{case}: plain-text body");
+    }
+    // None of them created a local user.
+    let n: i64 = sqlx::query_scalar("select count(*) from users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn session_check_startup_probe_needs_auth_sessions() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    assert!(sessions_readable(&db.pool).await.is_err(), "no auth schema");
+    auth_sessions_stub(&db.pool).await;
+    assert!(sessions_readable(&db.pool).await.is_ok(), "stub present");
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn session_check_db_error_is_500_not_401() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    auth_sessions_stub(&db.pool).await;
+    let app = app_with(&db.pool, true);
+    let (uid, sid) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    add_session(&db.pool, sid, uid, None).await;
+    let jwt = session_jwt(uid, Some(serde_json::json!(sid.to_string())));
+    sqlx::query("drop table auth.sessions")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // Through auth_supabase_user and through auth_any (repo groups): a failed
+    // check is an outage, never a signed-out user; the body is fixed text.
+    for uri in ["/v1/me", "/v1/repo-groups"] {
+        let (s, _) = call(&app, "GET", uri, Some(&jwt), None).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+    }
     db.drop_db().await;
 }

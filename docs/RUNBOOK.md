@@ -128,5 +128,15 @@ the CLI output.
   (migration 0016) with no policies, so Supabase's Data API roles (`anon`,
   `authenticated`) can't read or write. Owners bypass RLS. New tables must enable it
   in their own migration.
+- With Supabase auth configured (`SUPABASE_URL` or `SUPABASE_JWT_SECRET` set), the API
+  refuses a dashboard JWT whose session no longer exists in `auth.sessions` (#294).
+  - `DATABASE_URL` must be the database of the same Supabase project as `SUPABASE_URL`;
+    otherwise every dashboard request gets 401 `session ended`.
+  - The API's role must be able to read that table; the `postgres` role of a Supabase
+    project can. Before a cut-over, run as that role:
+    `select has_table_privilege('auth.sessions', 'select')` → `t`.
+  - Without the grant, the API refuses to start (`cannot read auth.sessions …` in the
+    log), and Render keeps the previous instance serving. `/health` still answers `ok`
+    from the old instance then, so a deploy counts only once Render shows it **Live**.
 - API keys are stored hashed and survive a dump/restore, so installed CLI hooks keep
   working after a cutover as long as the API URL stays the same.
