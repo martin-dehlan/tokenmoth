@@ -30,8 +30,10 @@ auto-deploys.
 | `api` | CNAME | `<service>.onrender.com` |
 
 `get.tokenmoth.com` only redirects: `/install.sh` and `/install.ps1` go to the scripts
-on GitHub, and artifact paths go to GitHub Release assets (`frontend/next.config.mjs`).
-Older npm versions and existing one-liners keep working that way.
+on GitHub, artifact paths go to GitHub Release assets, and every other path goes to
+`tokenmoth.com` with a 307 (`frontend/next.config.mjs`). Older npm versions and existing
+one-liners keep working that way. Keep `get.` a plain Vercel domain: a domain redirect
+in Vercel would replace these rules and break every install.
 
 ## Secrets and env
 
@@ -103,8 +105,9 @@ the CLI output.
    ```sh
    TOKENMOTH_TARGET_DB_URL='postgresql://…pooler…:5432/postgres' scripts/db-restore.sh tokenmoth.sql
    ```
-   Auth: set the Site URL and redirect to `https://app.tokenmoth.com`, and add the Google
-   and GitHub OAuth apps. Their callback is
+   Auth: set the Site URL to `https://tokenmoth.com` and the redirect list to
+   `https://tokenmoth.com/**` and `http://localhost:3000/**` (local dev), see *One host*
+   under Notes (#298). Add the Google and GitHub OAuth apps. Their callback is
    `https://<ref>.supabase.co/auth/v1/callback`. JWTs are ES256, so there is no
    secret to copy: the API reads the new project's JWKS via `SUPABASE_URL`.
 3. **API host.** Create an image-backed web service from the GHCR image, set the
@@ -112,16 +115,33 @@ the CLI output.
    Any container host works; the image listens on `BIND_ADDR` (default `0.0.0.0:8080`).
 4. **Dashboard.** Run `vercel link` at the repo root, set the four env vars above,
    then `scripts/deploy-web.sh`. Add `tokenmoth.com`, `app.` and `get.` as domains.
+   Under Domains, set `app.tokenmoth.com` and the project's own `<project>.vercel.app`
+   domain to redirect to `tokenmoth.com` (308). Leave `get.` without a redirect (DNS above).
 5. **DNS.** Repoint the records in the table above.
 6. **Verify**
    ```sh
    curl https://api.tokenmoth.com/health                                   # ok
    curl -o /dev/null -w '%{http_code}' https://api.tokenmoth.com/v1/repos  # 401
+   curl -sI https://app.tokenmoth.com/login | grep -iE '^(HTTP|location)'  # 308, https://tokenmoth.com/login
+   # Auth config: site_url https://tokenmoth.com, uri_allow_list has https://tokenmoth.com/**
+   # (the header comes on stdin, so the token never shows in `ps`)
+   curl -s -H @- https://api.supabase.com/v1/projects/<ref>/config/auth \
+     <<<"Authorization: Bearer $SUPABASE_ACCESS_TOKEN" | jq '{site_url, uri_allow_list}'
    ```
-   Log in on `app.tokenmoth.com` and confirm that data shows and a new session arrives.
+   Sign in once on `tokenmoth.com` and confirm that data shows and a new session arrives.
 
 ## Notes
 
+- **One host:** sign-in works on `tokenmoth.com` (the Site URL) and on
+  `localhost:3000`. `app.tokenmoth.com` and the `.vercel.app` domain redirect to
+  `tokenmoth.com`; `get.` keeps its own redirects (DNS above). A host that serves the
+  app without being on Supabase's redirect list makes Supabase return to the Site
+  URL on another host, where the sign-in is never finished, so the visitor has to
+  sign in twice (#298). A new host either redirects to `tokenmoth.com` or goes on
+  the redirect list first. Preview and deployment URLs are view-only: sign-in there
+  falls back to `tokenmoth.com`, and no `*.vercel.app` wildcard goes on the list.
+  `https://app.tokenmoth.com/**` stays on the list only for the switch from
+  `app.` to the apex (#298, December 2026); a new project never gets it; remove it once nothing links to `app.` any more.
 - Use the Supabase **session pooler** (`:5432`). The pooler caps clients at 15, so
   keep `TOKENMOTH_DB_MAX_CONN` small.
 - The API connects as the owner of the tables. RLS is on for every app table
