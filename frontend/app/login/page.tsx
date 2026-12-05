@@ -4,6 +4,8 @@ import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import MothLogo from "@/components/MothLogo";
 import { createClient } from "@/lib/supabase/client";
+// Same open-redirect guard as the OAuth callback (#302).
+import { safeNext } from "@/lib/safeNext";
 
 type Provider = "github" | "google";
 
@@ -16,11 +18,6 @@ function callbackError(raw: string | null): string | null {
   return "Sign-in failed. Please try again.";
 }
 
-// Same open-redirect guard as the OAuth callback: only same-origin paths.
-function safeNext(raw: string | null): string {
-  if (raw && raw.startsWith("/") && !raw.startsWith("//") && !raw.startsWith("/\\")) return raw;
-  return "/";
-}
 
 function LoginCard() {
   const [busy, setBusy] = useState<Provider | null>(null);
