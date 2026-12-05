@@ -7,19 +7,16 @@ import { fetchSession } from "@/lib/data";
 import { fmtTokens, relativeTime } from "@/lib/format";
 import type { HookOverhead } from "@/lib/types";
 import { PAGE_MAIN } from "@/lib/ui";
-import { createClient } from "@/lib/supabase/server";
+import { verifiedAccessToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export default async function SessionDetail(props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
   const id = decodeURIComponent(params.id);
-  const supabase = await createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  const token = (await verifiedAccessToken()) ?? "";
 
-  const s = await fetchSession(session?.access_token ?? "", id);
+  const s = await fetchSession(token, id);
 
   if (!s) {
     return (
