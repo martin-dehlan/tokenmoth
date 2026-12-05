@@ -58,7 +58,8 @@ test.describe("revoked session", () => {
 
     // First request after the revoke, on that page: it redirects to /login
     // (proxy, since #291) or, if the proxy ever skips it again, shows "not
-    // signed in" (getUser() in the page, #284). Never live data.
+    // signed in" (getUser() in the page, #284). Never live data. The page's own
+    // check alone is pinned by lib/accessToken.test.mjs.
     await page.goto(dotted);
     if (!/\/login/.test(page.url())) {
       await expect(page.getByText(/not signed in/i).first()).toBeVisible();
