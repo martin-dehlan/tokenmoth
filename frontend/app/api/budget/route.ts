@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { verifiedAccessToken } from "@/lib/auth";
 import { env } from "@/lib/env";
 
 // Proxy → /v1/budget with the signed-in user's JWT. GET returns the monthly
@@ -7,11 +7,7 @@ import { env } from "@/lib/env";
 const API = env.apiUrl;
 
 async function token() {
-  const supabase = await createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  return session?.access_token ?? "";
+  return (await verifiedAccessToken()) ?? "";
 }
 
 export async function GET() {

@@ -114,8 +114,6 @@ Rust stable (Cargo workspace in `backend/`).
 What the skills ask for and this app does not have, so nobody assumes it exists. Delete a
 line when it lands; delete the section when empty.
 
-- Server-side `getUser()`: Route Handlers and pages call `getSession()` to forward the access
-  token; the Rust API verifies the JWT.
 - ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
 - PostHog person deletion when an account is deleted (`frontend/app/api/account/route.ts`).
 - A component library (`components/ui/`, shadcn).

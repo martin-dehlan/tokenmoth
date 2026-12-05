@@ -183,10 +183,16 @@ test.describe("signed out", () => {
     await expect(page.locator('a[href="/login"]').first()).toBeVisible();
     await expect.soft(page.locator('a[href^="/repo/"]')).toHaveCount(0);
     await shot(page, "0-landing.png");
-    for (const path of ["/repo/e2e-alpha", "/settings", "/api/repo-groups"]) {
+    // #291: a dynamic page whose last segment ends like an image file.
+    for (const path of ["/repo/e2e-alpha", "/settings", "/api/repo-groups", "/repo/e2e-alpha.png", "/session/x.jpg"]) {
       const res = await page.request.get(path, { maxRedirects: 0 });
       expect.soft(res.status(), path).toBe(307);
       expect.soft(res.headers()["location"] ?? "", path).toMatch(/\/login/);
+    }
+    // Root-level image files stay public (no redirect to /login).
+    for (const path of ["/moth.svg", "/icon.svg"]) {
+      const res = await page.request.get(path, { maxRedirects: 0 });
+      expect.soft(res.status(), path).toBe(200);
     }
     await page.goto("/repo/e2e-alpha");
     await expect(page).toHaveURL(/\/login/);

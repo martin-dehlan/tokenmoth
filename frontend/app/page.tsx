@@ -10,7 +10,7 @@ import BudgetBanner from "@/components/BudgetBanner";
 import { fetchDashboard, fetchBudget, fetchRepoGroups } from "@/lib/data";
 import { fmtTokens, fmtUsd, fmtChartLabel, padSeriesToWindow, chartUnitLabel, distinctDays } from "@/lib/format";
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
-import { createClient } from "@/lib/supabase/server";
+import { verifiedAccessToken } from "@/lib/auth";
 import { getTimezone } from "@/lib/tz";
 
 export const dynamic = "force-dynamic";
@@ -25,16 +25,11 @@ export default async function Dashboard(
     ? searchParams.since!
     : "30d";
   const tz = await getTimezone();
-  const supabase = await createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
+  const token = await verifiedAccessToken();
 
   // Guests at the root get the marketing landing page; authenticated users get
   // the dashboard. Middleware lets "/" through unauthenticated for exactly this.
-  if (!session) return <Landing />;
-
-  const token = session.access_token;
+  if (!token) return <Landing />;
 
   // Dashboard + budget are independent — fetch them in parallel. (Monthly
   // budget is window-independent: always the current calendar month.)
