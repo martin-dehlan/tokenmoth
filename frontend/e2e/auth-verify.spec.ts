@@ -29,6 +29,14 @@ test.describe("revoked session", () => {
       })),
     );
 
+    // proxy.ts skips paths ending in .png (its static-file exclusion), so on
+    // this page the server's own check is the only gate. Signed in, it shows
+    // live data.
+    const unproxied = "/repo/v1-probe.png";
+    await page.goto(unproxied);
+    await expect(page.getByText(/tokens · last/i).first()).toBeVisible();
+    await expect(page.getByText(/demo mode/i)).toHaveCount(0);
+
     // Signed in: "/" is the dashboard, not the landing page.
     await page.goto("/");
     await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
@@ -48,10 +56,20 @@ test.describe("revoked session", () => {
     });
     test.info().annotations.push({ type: "api-alone", description: String(api.status) });
 
+    // First request after the revoke, on the page proxy.ts skips (any proxied
+    // request would clear the cookies first). getSession() forwarded the
+    // revoked token here and the page showed live data; getUser() refuses it.
+    // Once the proxy matcher covers this path too, it redirects to /login.
+    await page.goto(unproxied);
+    if (!/\/login/.test(page.url())) {
+      await expect(page.getByText(/not signed in/i).first()).toBeVisible();
+    }
+    await shot(page, "1-revoked-unproxied.png");
+
     await page.goto("/");
     await expect(page.locator('a[href="/login"]').first()).toBeVisible();
     await expect(page.getByRole("link", { name: "settings" })).toHaveCount(0);
-    await shot(page, "1-revoked-landing.png");
+    await shot(page, "2-revoked-landing.png");
 
     for (const path of ["/repo/e2e-alpha", "/settings", "/api/repos?since=all"]) {
       const res = await page.request.get(path, { maxRedirects: 0 });
