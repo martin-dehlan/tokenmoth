@@ -926,7 +926,7 @@ async fn repo_groups_are_isolated_between_users() {
     db.drop_db().await;
 }
 
-// ---- Session check (#285): a JWT whose Supabase session is gone is refused ---
+// ---- Session check (#294): a JWT whose Supabase session is gone is refused ---
 
 /// The columns of Supabase's `auth.sessions` that the session check reads.
 async fn auth_sessions_stub(pool: &PgPool) {
@@ -1060,5 +1060,28 @@ async fn session_check_startup_probe_needs_auth_sessions() {
     assert!(sessions_readable(&db.pool).await.is_err(), "no auth schema");
     auth_sessions_stub(&db.pool).await;
     assert!(sessions_readable(&db.pool).await.is_ok(), "stub present");
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn session_check_db_error_is_500_not_401() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    auth_sessions_stub(&db.pool).await;
+    let app = app_with(&db.pool, true);
+    let (uid, sid) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    add_session(&db.pool, sid, uid, None).await;
+    let jwt = session_jwt(uid, Some(serde_json::json!(sid.to_string())));
+    sqlx::query("drop table auth.sessions")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // Through auth_supabase_user and through auth_any (repo groups): a failed
+    // check is an outage, never a signed-out user; the body is fixed text.
+    for uri in ["/v1/me", "/v1/repo-groups"] {
+        let (s, _) = call(&app, "GET", uri, Some(&jwt), None).await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+    }
     db.drop_db().await;
 }

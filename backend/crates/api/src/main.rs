@@ -177,11 +177,11 @@ async fn build_app() -> anyhow::Result<Router> {
 
     // Supabase auth configured → the session check is on, and the API refuses
     // to start when it can't read `auth.sessions`: a failed start keeps the
-    // previous deployment serving, where a failed check would sign everyone out.
-    // A self-hosted API without Supabase (docker compose, CLI keys only) has neither.
-    let check_sessions = ["SUPABASE_URL", "SUPABASE_JWT_SECRET"]
-        .iter()
-        .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
+    // previous deployment serving, where a failing check would break every
+    // dashboard request. It assumes `DATABASE_URL` is the database of the same
+    // Supabase project that issues the JWTs; the probe can't tell. A self-hosted
+    // API without Supabase (docker compose, CLI keys only) sets neither.
+    let check_sessions = session_check_wanted(|k| std::env::var(k).ok());
     if check_sessions {
         sessions_readable(&db)
             .await
@@ -2009,7 +2009,10 @@ async fn auth_supabase_user(
             .as_deref()
             .and_then(|s| uuid::Uuid::parse_str(s).ok())
             .ok_or((StatusCode::UNAUTHORIZED, "session ended".to_string()))?;
-        if !session_live(&st.db, sid, supa_uid).await.map_err(internal)? {
+        let live = session_live(&st.db, sid, supa_uid)
+            .await
+            .map_err(internal)?;
+        if !live {
             return Err((StatusCode::UNAUTHORIZED, "session ended".to_string()));
         }
     }
@@ -2017,6 +2020,14 @@ async fn auth_supabase_user(
         .await
         .map_err(internal)?;
     Ok((user_id, claims.email))
+}
+
+/// The session check is on when Supabase auth is configured: the JWKS URL or
+/// the HS256 secret is set and non-empty (without either, no JWT verifies).
+fn session_check_wanted(var: impl Fn(&str) -> Option<String>) -> bool {
+    ["SUPABASE_URL", "SUPABASE_JWT_SECRET"]
+        .iter()
+        .any(|k| var(k).is_some_and(|v| !v.is_empty()))
 }
 
 /// True when Supabase Auth still holds the session `sid` for user `uid` and it
@@ -2146,8 +2157,12 @@ async fn auth_any(
     st: &AppState,
     headers: &HeaderMap,
 ) -> Result<uuid::Uuid, (StatusCode, String)> {
-    if let Ok((uid, _)) = auth_supabase_user(st, headers).await {
-        return Ok(uid);
+    match auth_supabase_user(st, headers).await {
+        Ok((uid, _)) => return Ok(uid),
+        // Only a rejected JWT falls back to the key lookup; a database error
+        // stays a 500 instead of reading as "invalid api key" (signed out).
+        Err((code, msg)) if code != StatusCode::UNAUTHORIZED => return Err((code, msg)),
+        Err(_) => {}
     }
     auth_user(&st.db, headers).await
 }
@@ -2227,6 +2242,28 @@ mod db_tests;
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn session_check_follows_supabase_auth_config() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(!session_check_wanted(env(&[])));
+        assert!(!session_check_wanted(env(&[
+            ("SUPABASE_URL", ""),
+            ("SUPABASE_JWT_SECRET", "")
+        ])));
+        assert!(session_check_wanted(env(&[(
+            "SUPABASE_URL",
+            "http://127.0.0.1:55421"
+        )])));
+        assert!(session_check_wanted(env(&[("SUPABASE_JWT_SECRET", "s")])));
+    }
 
     #[test]
     fn rate_limiter_caps_burst_then_refills() {
