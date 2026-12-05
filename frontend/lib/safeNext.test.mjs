@@ -9,6 +9,11 @@ const kept = [
   ["/repo/x?since=7d", "/repo/x?since=7d"],
   ["/session/abc#models", "/session/abc#models"],
   ["/repo/a%2Fb", "/repo/a%2Fb"],
+  // Encoded look-alikes stay encoded in the path: never decoded into `//host`.
+  ["/%2F%2Fevil.com", "/%2F%2Fevil.com"],
+  ["/%5C/evil.com", "/%5C/evil.com"],
+  ["/%09/evil.com", "/%09/evil.com"],
+  ["/@evil.com", "/@evil.com"],
 ];
 
 const refused = [
@@ -27,6 +32,12 @@ const refused = [
   "javascript:alert(1)",
   "/\u0000/evil.com",
   "/./\t/evil.com",
+  // Dot segments that the URL parser folds into a `//host` path.
+  "/.//evil.com",
+  "/%2e//evil.com",
+  "/%2e%2e//evil.com",
+  "/.%2e//evil.com",
+  "/a/..//evil.com",
 ];
 
 test("safeNext keeps paths on this site", () => {

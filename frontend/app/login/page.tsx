@@ -18,7 +18,6 @@ function callbackError(raw: string | null): string | null {
   return "Sign-in failed. Please try again.";
 }
 
-
 function LoginCard() {
   const [busy, setBusy] = useState<Provider | null>(null);
   const [err, setErr] = useState<string | null>(null);
