@@ -128,5 +128,11 @@ the CLI output.
   (migration 0016) with no policies, so Supabase's Data API roles (`anon`,
   `authenticated`) can't read or write. Owners bypass RLS. New tables must enable it
   in their own migration.
+- With Supabase auth configured (`SUPABASE_URL` or `SUPABASE_JWT_SECRET` set), the API
+  refuses a dashboard JWT whose session no longer exists in `auth.sessions` (#285), so
+  its role must be able to read that table. The `postgres` role of a Supabase project
+  can. If it can't, the API fails to start (`cannot read auth.sessions …` in the log),
+  and Render keeps the previous instance serving. After a move to a new project, check
+  that before cutting over.
 - API keys are stored hashed and survive a dump/restore, so installed CLI hooks keep
   working after a cutover as long as the API URL stays the same.

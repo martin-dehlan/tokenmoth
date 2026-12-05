@@ -25,6 +25,10 @@ struct AppState {
     rate: Arc<RateLimiter>,
     // Supabase JWKS public keys (kid → key) for ES256 token verification.
     jwks: Arc<Vec<(String, jsonwebtoken::DecodingKey)>>,
+    // Require a live row in Supabase's `auth.sessions` for every dashboard JWT,
+    // so a session revoked on the server stops working before its JWT expires.
+    // On whenever Supabase auth is configured (see `build_app`).
+    check_sessions: bool,
 }
 
 /// Per-key token-bucket rate limiter (in-memory). Smooths bursts and caps a
@@ -171,10 +175,24 @@ async fn build_app() -> anyhow::Result<Router> {
     let jwks = load_jwks().await;
     tracing::info!("loaded {} JWKS key(s)", jwks.len());
 
+    // Supabase auth configured → the session check is on, and the API refuses
+    // to start when it can't read `auth.sessions`: a failed start keeps the
+    // previous deployment serving, where a failed check would sign everyone out.
+    // A self-hosted API without Supabase (docker compose, CLI keys only) has neither.
+    let check_sessions = ["SUPABASE_URL", "SUPABASE_JWT_SECRET"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
+    if check_sessions {
+        sessions_readable(&db)
+            .await
+            .map_err(|e| anyhow::anyhow!("cannot read auth.sessions for the session check: {e}"))?;
+    }
+
     let state = AppState {
         db,
         rate: Arc::new(RateLimiter::per_minute(rpm)),
         jwks: Arc::new(jwks),
+        check_sessions,
     };
     Ok(router(state))
 }
@@ -1836,6 +1854,9 @@ struct SupabaseClaims {
     email: Option<String>,
     #[allow(dead_code)] // validated by jsonwebtoken, not read directly
     exp: usize,
+    /// Supabase Auth session this access token belongs to (`auth.sessions.id`).
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1980,10 +2001,45 @@ async fn auth_supabase_user(
 
     let supa_uid = uuid::Uuid::parse_str(&claims.sub)
         .map_err(|_| (StatusCode::UNAUTHORIZED, "bad subject".to_string()))?;
+    if st.check_sessions {
+        // A JWT stays valid until it expires; the session behind it may not
+        // (sign-out everywhere, an admin revoke, a deleted user).
+        let sid = claims
+            .session_id
+            .as_deref()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .ok_or((StatusCode::UNAUTHORIZED, "session ended".to_string()))?;
+        if !session_live(&st.db, sid, supa_uid).await.map_err(internal)? {
+            return Err((StatusCode::UNAUTHORIZED, "session ended".to_string()));
+        }
+    }
     let user_id = get_or_create_user(&st.db, supa_uid, claims.email.as_deref())
         .await
         .map_err(internal)?;
     Ok((user_id, claims.email))
+}
+
+/// True when Supabase Auth still holds the session `sid` for user `uid` and it
+/// has not passed its `not_after` (time-boxed sessions). One primary-key lookup.
+async fn session_live(db: &PgPool, sid: uuid::Uuid, uid: uuid::Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "select exists (select 1 from auth.sessions
+                         where id = $1 and user_id = $2
+                           and (not_after is null or not_after > now()))",
+    )
+    .bind(sid)
+    .bind(uid)
+    .fetch_one(db)
+    .await
+}
+
+/// Startup probe for the session check: the API's role can read the columns
+/// `session_live` uses.
+async fn sessions_readable(db: &PgPool) -> sqlx::Result<()> {
+    sqlx::query("select id, user_id, not_after from auth.sessions limit 0")
+        .execute(db)
+        .await
+        .map(|_| ())
 }
 
 /// Verify a Supabase JWT. ES256 → JWKS key matching the header `kid`;
