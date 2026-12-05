@@ -42,7 +42,7 @@ ES256 JWT that the API verifies through the project's JWKS, as in production.
 Each run resets the accounts' API data (`DELETE /v1/me`) and seeds it through
 the real ingest path (`POST /v1/keys`, then `POST /v1/telemetry`).
 
-### One real sign-in (S1, S2)
+### One real sign-in (S1–S4)
 
 `auth-signin.spec.ts` signs in once through the app's own `/auth/callback`
 (#298), from both entry points on the landing page: the "sign in" link and
@@ -54,6 +54,11 @@ An email link stands in for the OAuth screen: `signInWithOtp` from
 the local Mailpit (`:55424`) catches the mail, and the browser opens its link.
 A row fails when the code goes anywhere but `/auth/callback` on the starting
 host, or when the visitor is not signed in there after that one attempt.
+
+S3 starts two sign-ins in one cookie jar, as two tabs would, and finishes the
+first one: the callback must use that flow's verifier (`sb_flow_id`, #299), not
+the most recent one. S4 finishes a sign-in without a flow id (JS from before
+#299), which falls back to the classic verifier.
 
 It covers the app side and the local stack's config. **It does not check
 production's redirect list or Site URL**: those are Supabase dashboard

@@ -60,11 +60,17 @@ export async function GET(request: NextRequest) {
     },
   );
 
-  const { error } = await supabase.auth.exchangeCodeForSession(code);
+  // The flow id the browser client put on the callback URL picks that flow's
+  // verifier; without it, auth-js takes the most recently started flow's, which
+  // fails when another tab started a sign-in after this one (#299).
+  const flowId = searchParams.get("sb_flow_id");
+  const { error } = await supabase.auth.exchangeCodeForSession(code, flowId ? { flowId } : undefined);
   if (error) {
     // Supabase's text stays in the log, never in the URL (invariant 5).
     console.error("[auth/callback] exchangeCodeForSession failed", error.code ?? error.name, error.message);
-    return redirect("/login?error=exchange_failed");
+    // `response` holds only cookie deletions here (the used flow's verifier),
+    // which would otherwise linger for 400 days.
+    return redirect("/login?error=exchange_failed", response);
   }
   // Carry the session cookies Supabase just wrote onto the relative redirect.
   return redirect(next, response);
