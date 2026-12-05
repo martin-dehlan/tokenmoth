@@ -31,8 +31,15 @@ export function isHttpUrl(v: string): boolean {
 
 export function parsePublicEnv(raw: Raw): PublicEnv {
   const bad: string[] = [];
-  // An empty value (`NAME=` in .env.example) counts as unset.
-  const get = (name: string) => (raw[name] === "" ? undefined : raw[name]);
+  // An empty value (`NAME=` in .env.example) counts as unset. Surrounding
+  // whitespace (a newline from `echo … | vercel env add`) is an error: it would
+  // end up in the setup command the dashboard shows.
+  const get = (name: string) => {
+    const v = raw[name];
+    if (v === undefined || v === "") return undefined;
+    if (v !== v.trim()) bad.push(`${name} (surrounding whitespace)`);
+    return v;
+  };
   const url = (name: string, required: boolean) => {
     const v = get(name);
     if (v === undefined) {
@@ -46,6 +53,7 @@ export function parsePublicEnv(raw: Raw): PublicEnv {
   if (supabaseAnonKey === undefined) bad.push("NEXT_PUBLIC_SUPABASE_ANON_KEY (missing)");
   // The API as the user's CLI reaches it (shown in the setup command).
   const apiUrl = url("NEXT_PUBLIC_TOKENMOTH_API_URL", true);
+  const posthogKey = get("NEXT_PUBLIC_POSTHOG_KEY");
   const posthogHost = url("NEXT_PUBLIC_POSTHOG_HOST", false);
   const demoMotion = get("NEXT_PUBLIC_DEMO_MOTION");
   if (demoMotion !== undefined && demoMotion !== "full") bad.push("NEXT_PUBLIC_DEMO_MOTION (only 'full')");
@@ -57,7 +65,7 @@ export function parsePublicEnv(raw: Raw): PublicEnv {
     supabaseUrl: supabaseUrl!,
     supabaseAnonKey: supabaseAnonKey!,
     apiUrl: apiUrl!,
-    posthogKey: get("NEXT_PUBLIC_POSTHOG_KEY"),
+    posthogKey,
     posthogHost: posthogHost ?? "https://eu.i.posthog.com",
     demoMotion: demoMotion as "full" | undefined,
   };

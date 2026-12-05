@@ -47,6 +47,12 @@ test("only http(s) URLs pass, for the public and the server schema", () => {
   assert.equal(parsePublicEnv({ ...full, NEXT_PUBLIC_TOKENMOTH_API_URL: "http://localhost:8080" }).apiUrl, "http://localhost:8080");
 });
 
+test("surrounding whitespace is rejected, by name", () => {
+  assert.throws(() => parsePublicEnv({ ...full, NEXT_PUBLIC_TOKENMOTH_API_URL: "https://api.example.test\n" }), /NEXT_PUBLIC_TOKENMOTH_API_URL \(surrounding whitespace\)/);
+  assert.throws(() => parsePublicEnv({ ...full, NEXT_PUBLIC_SUPABASE_ANON_KEY: "   " }), /NEXT_PUBLIC_SUPABASE_ANON_KEY/);
+  assert.throws(() => parsePublicEnv({ ...full, NEXT_PUBLIC_POSTHOG_KEY: " phc_x" }), /NEXT_PUBLIC_POSTHOG_KEY/);
+});
+
 test("every bad name is listed at once", () => {
   assert.throws(
     () => parsePublicEnv({ NEXT_PUBLIC_DEMO_MOTION: "loud" }),
