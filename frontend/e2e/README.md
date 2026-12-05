@@ -42,6 +42,17 @@ ES256 JWT that the API verifies through the project's JWKS, as in production.
 Each run resets the accounts' API data (`DELETE /v1/me`) and seeds it through
 the real ingest path (`POST /v1/keys`, then `POST /v1/telemetry`).
 
+### One real sign-in (S1)
+
+`auth-signin.spec.ts` signs in once through the app's own `/auth/callback`, the
+path the GitHub and Google buttons take, with an email link standing in for the
+OAuth screen (#298): `signInWithOtp` from `@supabase/ssr` writes the PKCE code
+verifier cookies, the local Mailpit (`:55424`) catches the mail, and the browser
+opens its link. The row fails when Supabase sends the code anywhere but
+`/auth/callback` on the host the sign-in started from (its Site URL fallback,
+`/?code=`), or when the visitor is not signed in after that one attempt. Local
+`[auth.rate_limit] email_sent` is raised so reruns are not blocked.
+
 ## Never production
 
 `env.ts` runs only against an allow list: `E2E_BASE_URL`, `E2E_SUPABASE_URL`,
