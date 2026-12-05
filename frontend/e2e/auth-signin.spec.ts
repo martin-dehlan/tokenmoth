@@ -18,10 +18,11 @@
 // goes into a PKCE email sign-in instead.
 import { expect, type BrowserContext, type Page } from "@playwright/test";
 import { test, shot } from "./fixtures";
-import { ensureUser, startEmailSignIn, emailLink } from "./session";
+import { ensureUser, startEmailSignIn, startEmailSignIns, emailLink } from "./session";
 import { env } from "./env";
 
 const SIGNIN = "e2e-signin@tokenmoth.test";
+const SIGNIN_2 = "e2e-signin-2@tokenmoth.test";
 
 /**
  * Clicks a sign-in button and returns the redirectTo the app sent to Supabase,
@@ -37,21 +38,29 @@ async function appRedirectTo(page: Page, click: () => Promise<void>): Promise<st
   await click();
   await expect.poll(() => redirectTo, { message: "the app's authorize request" }).not.toBe("");
   await page.unroute(`${env.supabaseUrl}/auth/v1/authorize**`);
-  // auth-js adds the id of the flow it started; the email flow brings its own.
+  // The browser client tags each flow (#299); the email flow brings its own id.
   const u = new URL(redirectTo);
+  expect(u.searchParams.get("sb_flow_id"), "flow id on the app's redirectTo").toBeTruthy();
   u.searchParams.delete("sb_flow_id");
   expect(u.origin, "redirectTo host").toBe(start);
   return u.toString();
 }
 
 /** Opens the sign-in mail and checks the code went to the callback on the starting host once. */
-async function finishSignIn(page: Page, context: BrowserContext, redirectTo: string) {
+async function finishSignIn(
+  page: Page,
+  context: BrowserContext,
+  redirectTo: string,
+  { email = SIGNIN, started = false }: { email?: string; started?: boolean } = {},
+) {
   // The page's origin before the mail opens: the host the visitor started on.
   const origin = new URL(page.url()).origin;
-  const verifier = await startEmailSignIn(SIGNIN, redirectTo);
-  await context.addCookies(
-    verifier.map(({ name, value }) => ({ name, value, url: origin, sameSite: "Lax" as const })),
-  );
+  if (!started) {
+    const verifier = await startEmailSignIn(email, redirectTo);
+    await context.addCookies(
+      verifier.map(({ name, value }) => ({ name, value, url: origin, sameSite: "Lax" as const })),
+    );
+  }
 
   const codeHops: string[] = [];
   const hops: string[] = [];
@@ -61,7 +70,7 @@ async function finishSignIn(page: Page, context: BrowserContext, redirectTo: str
     if (new URL(r.url()).searchParams.has("code")) codeHops.push(r.url());
   });
 
-  await page.goto(await emailLink(SIGNIN));
+  await page.goto(await emailLink(email));
 
   // Supabase accepted the callback: the code went to /auth/callback on the
   // starting host, never to the Site URL fallback (`/?code=`).
@@ -125,5 +134,28 @@ test.describe("sign-in", () => {
     // Signed in: a gated page opens instead of sending the visitor to /login.
     await page.goto("/settings");
     await expect(page).toHaveURL(/\/settings$/);
+  });
+
+  test("S3 · of two sign-ins started in one browser, the first one still finishes", async ({ page, context }) => {
+    // Two tabs share one cookie jar: the second flow's verifier replaces the
+    // classic one, so a callback that ignores the flow id (`sb_flow_id`)
+    // exchanges the first flow's code with the wrong verifier (#299).
+    await ensureUser(SIGNIN);
+    await ensureUser(SIGNIN_2);
+    await page.goto("/");
+    const origin = new URL(page.url()).origin;
+    const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent("/")}`;
+    const verifier = await startEmailSignIns([SIGNIN, SIGNIN_2], redirectTo);
+    await context.addCookies(
+      verifier.map(({ name, value }) => ({ name, value, url: origin, sameSite: "Lax" as const })),
+    );
+
+    await finishSignIn(page, context, redirectTo, { email: SIGNIN, started: true });
+    await expect(page).toHaveURL(`${origin}/`);
+    await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
+
+    // The used flow's verifier is gone; the second flow's is still there.
+    const flowSlots = (await context.cookies(origin)).filter((c) => /-auth-token-flow-[^-]+-code-verifier$/.test(c.name));
+    expect(flowSlots.length, "one pending flow left").toBe(1);
   });
 });

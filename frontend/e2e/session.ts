@@ -96,15 +96,22 @@ export async function mintSession(email: string): Promise<MintedSession> {
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 export async function startEmailSignIn(email: string, redirectTo: string) {
+  return startEmailSignIns([email], redirectTo);
+}
+
+/**
+ * Starts one PKCE email sign-in per address in ONE cookie jar, in order, like
+ * sign-ins started in several tabs of one browser: each flow gets its own
+ * verifier slot and its id on the callback URL (`sb_flow_id`, the flag the
+ * app's browser client sets), and the legacy verifier holds the last one.
+ */
+export async function startEmailSignIns(emails: string[], redirectTo: string) {
   if (!LOOPBACK_HOSTS.has(new URL(env.supabaseUrl).hostname)) {
     throw new Error("e2e: email sign-in runs on the local stack only (its mail goes to the local Mailpit)");
   }
-  const del = await fetch(`${env.mailpitUrl}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`, {
-    method: "DELETE",
-  });
-  if (!del.ok) throw new Error(`e2e: Mailpit did not clear old mail (${del.status}); is it on ${env.mailpitUrl}?`);
   const jar = new Map<string, string>();
   const ssr = createServerClient(env.supabaseUrl, env.publishableKey, {
+    auth: { experimental: { appendPkceFlowIdToRedirects: true } },
     cookies: {
       getAll: () => [...jar].map(([name, value]) => ({ name, value })),
       setAll: (list) => {
@@ -115,13 +122,27 @@ export async function startEmailSignIn(email: string, redirectTo: string) {
       },
     },
   });
-  const { error } = await ssr.auth.signInWithOtp({
-    email,
-    options: { emailRedirectTo: redirectTo, shouldCreateUser: false },
-  });
-  if (error) throw new Error(`e2e: signInWithOtp failed for ${email}: ${error.message}`);
-  // supabase-js keeps the verifier under several names (one per flow plus the
-  // classic key); the callback reads whichever it needs, so all of them go.
+  for (const email of emails) {
+    const del = await fetch(`${env.mailpitUrl}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`, {
+      method: "DELETE",
+    });
+    if (!del.ok) throw new Error(`e2e: Mailpit did not clear old mail (${del.status}); is it on ${env.mailpitUrl}?`);
+    // The local stack allows one mail per address per second ([auth.email] max_frequency).
+    for (let attempt = 1; ; attempt++) {
+      const { error } = await ssr.auth.signInWithOtp({
+        email,
+        options: { emailRedirectTo: redirectTo, shouldCreateUser: false },
+      });
+      if (!error) break;
+      if (attempt < 4 && error.status === 429) {
+        await new Promise((r) => setTimeout(r, 1100));
+        continue;
+      }
+      throw new Error(`e2e: signInWithOtp failed for ${email}: ${error.message}`);
+    }
+  }
+  // supabase-js keeps the verifier under several names (one slot per flow, the
+  // flow index and the classic key); all of them go into the browser.
   const verifier = [...jar].filter(([name]) => name.endsWith("-code-verifier"));
   if (verifier.length === 0) throw new Error("e2e: no code verifier cookie after signInWithOtp");
   return verifier.map(([name, value]) => ({ name, value }));
