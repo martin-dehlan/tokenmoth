@@ -121,6 +121,8 @@ line when it lands; delete the section when empty.
 - ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
 - PostHog person deletion when an account is deleted (`frontend/app/api/account/route.ts`).
 - A component library (`components/ui/`, shadcn).
+- `lib/queries/<domain>.ts` and kebab-case lib files: reads stay in `lib/data.ts` (server
+  only, invariant 4), and lib files are camelCase (`lib/groupMutations.ts`).
 - Test cards in the repo: `scripts/check_test_card.mjs` is synced but not in CI, because owner
   cards live in issue and PR comments, not in files.
 

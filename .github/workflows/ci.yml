@@ -93,8 +93,9 @@ jobs:
           node-version: "20"
       # Copies from the skills repo (scripts/, synced by sync.sh --stack web). They find the
       # Next.js app as the nearest package.json, so they run from frontend/.
-      # Every file, not only the diff: the app is at 0 findings since #282, so any
-      # client component that reaches lib/data.ts (server only) fails here.
+      # Every file, not only the diff (0 findings since #282): it also runs on pushes
+      # to main, which have no base ref, and checks old lines when a synced script
+      # gains a rule.
       - name: web layers
         working-directory: frontend
         run: node ../scripts/check_web_layers.mjs --all
