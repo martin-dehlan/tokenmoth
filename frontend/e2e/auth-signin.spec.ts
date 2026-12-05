@@ -51,12 +51,12 @@ async function finishSignIn(
   page: Page,
   context: BrowserContext,
   redirectTo: string,
-  { email = SIGNIN, started = false }: { email?: string; started?: boolean } = {},
+  { email = SIGNIN, started = false, flowIds = true }: { email?: string; started?: boolean; flowIds?: boolean } = {},
 ) {
   // The page's origin before the mail opens: the host the visitor started on.
   const origin = new URL(page.url()).origin;
   if (!started) {
-    const verifier = await startEmailSignIn(email, redirectTo);
+    const verifier = await startEmailSignIn(email, redirectTo, { flowIds });
     await context.addCookies(
       verifier.map(({ name, value }) => ({ name, value, url: origin, sameSite: "Lax" as const })),
     );
@@ -157,5 +157,27 @@ test.describe("sign-in", () => {
     // The used flow's verifier is gone; the second flow's is still there.
     const flowSlots = (await context.cookies(origin)).filter((c) => /-auth-token-flow-[^-]+-code-verifier$/.test(c.name));
     expect(flowSlots.length, "one pending flow left").toBe(1);
+
+    // And the second tab finishes too.
+    await finishSignIn(page, context, redirectTo, { email: SIGNIN_2, started: true });
+    await expect(page).toHaveURL(`${origin}/`);
+    await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
+  });
+
+  test("S4 · a sign-in without a flow id (JS from before #299) still finishes", async ({ page, context }) => {
+    // A tab that loaded the old JS, or a sign-in started before the deploy,
+    // reaches the callback without `sb_flow_id`; the callback then uses the
+    // classic verifier, as before.
+    await ensureUser(SIGNIN);
+    await page.goto("/");
+    const origin = new URL(page.url()).origin;
+    const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent("/")}`;
+    const codeHops: string[] = [];
+    page.on("request", (r) => r.isNavigationRequest() && new URL(r.url()).searchParams.has("code") && codeHops.push(r.url()));
+
+    await finishSignIn(page, context, redirectTo, { flowIds: false });
+    expect(new URL(codeHops[0]).searchParams.has("sb_flow_id"), "no flow id on the callback").toBe(false);
+    await expect(page).toHaveURL(`${origin}/`);
+    await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
   });
 });

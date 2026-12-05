@@ -95,8 +95,8 @@ export async function mintSession(email: string): Promise<MintedSession> {
 // allow list (env.ts). A hosted project would send real mail and never fill it.
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
-export async function startEmailSignIn(email: string, redirectTo: string) {
-  return startEmailSignIns([email], redirectTo);
+export async function startEmailSignIn(email: string, redirectTo: string, opts: { flowIds?: boolean } = {}) {
+  return startEmailSignIns([email], redirectTo, opts);
 }
 
 /**
@@ -105,13 +105,18 @@ export async function startEmailSignIn(email: string, redirectTo: string) {
  * verifier slot and its id on the callback URL (`sb_flow_id`, the flag the
  * app's browser client sets), and the legacy verifier holds the last one.
  */
-export async function startEmailSignIns(emails: string[], redirectTo: string) {
+export async function startEmailSignIns(
+  emails: string[],
+  redirectTo: string,
+  // false: like JS from before #299, no `sb_flow_id` on the callback URL
+  { flowIds = true }: { flowIds?: boolean } = {},
+) {
   if (!LOOPBACK_HOSTS.has(new URL(env.supabaseUrl).hostname)) {
     throw new Error("e2e: email sign-in runs on the local stack only (its mail goes to the local Mailpit)");
   }
   const jar = new Map<string, string>();
   const ssr = createServerClient(env.supabaseUrl, env.publishableKey, {
-    auth: { experimental: { appendPkceFlowIdToRedirects: true } },
+    auth: { experimental: { appendPkceFlowIdToRedirects: flowIds } },
     cookies: {
       getAll: () => [...jar].map(([name, value]) => ({ name, value })),
       setAll: (list) => {

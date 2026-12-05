@@ -68,7 +68,9 @@ export async function GET(request: NextRequest) {
   if (error) {
     // Supabase's text stays in the log, never in the URL (invariant 5).
     console.error("[auth/callback] exchangeCodeForSession failed", error.code ?? error.name, error.message);
-    return redirect("/login?error=exchange_failed");
+    // `response` holds only cookie deletions here (the used flow's verifier),
+    // which would otherwise linger for 400 days.
+    return redirect("/login?error=exchange_failed", response);
   }
   // Carry the session cookies Supabase just wrote onto the relative redirect.
   return redirect(next, response);

@@ -140,6 +140,9 @@ the CLI output.
   sign in twice (#298). A new host either redirects to `tokenmoth.com` or goes on
   the redirect list first. Preview and deployment URLs are view-only: sign-in there
   falls back to `tokenmoth.com`, and no `*.vercel.app` wildcard goes on the list.
+  Redirect-list entries stay `/**` patterns: the browser client adds `sb_flow_id`
+  to every callback URL (#299), and an exact entry would then not match, so
+  Supabase falls back to the Site URL.
   `https://app.tokenmoth.com/**` stays on the list only for the switch from
   `app.` to the apex (#298, December 2026); a new project never gets it; remove it once nothing links to `app.` any more.
 - Use the Supabase **session pooler** (`:5432`). The pooler caps clients at 15, so
