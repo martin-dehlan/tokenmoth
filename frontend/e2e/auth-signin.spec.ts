@@ -180,4 +180,22 @@ test.describe("sign-in", () => {
     await expect(page).toHaveURL(`${origin}/`);
     await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
   });
+
+  test("S5 · a crafted next= after sign-in stays on this site", async ({ page, context }) => {
+    // `/\t/evil.com` passed the old raw-string check, and the browser dropped
+    // the tab: the Location became `//evil.com` (#302).
+    await ensureUser(SIGNIN);
+    await page.goto("/");
+    const origin = new URL(page.url()).origin;
+    const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent("/\t/evil.com")}`;
+    const offsite: string[] = [];
+    page.on("request", (r) => new URL(r.url()).hostname === "evil.com" && offsite.push(r.url()));
+    // Never let a regression actually reach that host.
+    await page.route(/^https?:\/\/evil\.com\//, (r) => r.abort());
+
+    await finishSignIn(page, context, redirectTo);
+    await expect(page).toHaveURL(`${origin}/`);
+    await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
+    expect(offsite, "no request to another host").toEqual([]);
+  });
 });

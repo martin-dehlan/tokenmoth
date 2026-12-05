@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
 import { publicEnv } from "@/lib/env.public";
+import { safeNext } from "@/lib/safeNext";
 
 // OAuth redirect target. Sets session cookies DIRECTLY on the redirect response
 // (cookies via next/headers don't reliably attach to a redirect).
@@ -23,13 +24,8 @@ function redirect(location: string, cookieSource?: NextResponse) {
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl;
   const code = searchParams.get("code");
-  // Open-redirect guard: only accept same-origin paths. A value like
-  // "@evil.com" or "//evil.com" would otherwise change the redirect host.
-  const rawNext = searchParams.get("next") ?? "/";
-  const next =
-    rawNext.startsWith("/") && !rawNext.startsWith("//") && !rawNext.startsWith("/\\")
-      ? rawNext
-      : "/";
+  // Open-redirect guard: a path on this site only (lib/safeNext.ts, #302).
+  const next = safeNext(searchParams.get("next"));
 
   if (!code) {
     // The provider or Supabase sends ?error=…&error_description=… when it
