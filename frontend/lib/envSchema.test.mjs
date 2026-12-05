@@ -36,6 +36,24 @@ test("a malformed URL throws and names the variable, not the value", () => {
   );
 });
 
+test("only http(s) URLs pass, for the public and the server schema", () => {
+  const pub = parsePublicEnv(full);
+  for (const v of ["localhost:8080", "javascript:alert(1)", "ftp://files.example.test", "https://"]) {
+    assert.throws(() => parsePublicEnv({ ...full, NEXT_PUBLIC_TOKENMOTH_API_URL: v }), /NEXT_PUBLIC_TOKENMOTH_API_URL/, v);
+    assert.throws(() => parsePublicEnv({ ...full, NEXT_PUBLIC_SUPABASE_URL: v }), /NEXT_PUBLIC_SUPABASE_URL/, v);
+    assert.throws(() => parsePublicEnv({ ...full, NEXT_PUBLIC_POSTHOG_HOST: v }), /NEXT_PUBLIC_POSTHOG_HOST/, v);
+    assert.throws(() => parseServerEnv({ TOKENMOTH_API_URL: v }, pub), /TOKENMOTH_API_URL/, v);
+  }
+  assert.equal(parsePublicEnv({ ...full, NEXT_PUBLIC_TOKENMOTH_API_URL: "http://localhost:8080" }).apiUrl, "http://localhost:8080");
+});
+
+test("every bad name is listed at once", () => {
+  assert.throws(
+    () => parsePublicEnv({ NEXT_PUBLIC_DEMO_MOTION: "loud" }),
+    (e) => ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "NEXT_PUBLIC_TOKENMOTH_API_URL", "NEXT_PUBLIC_DEMO_MOTION"].every((n) => e.message.includes(n)),
+  );
+});
+
 test("demo motion accepts only 'full'", () => {
   assert.equal(parsePublicEnv({ ...full, NEXT_PUBLIC_DEMO_MOTION: "full" }).demoMotion, "full");
   assert.throws(() => parsePublicEnv({ ...full, NEXT_PUBLIC_DEMO_MOTION: "loud" }), /NEXT_PUBLIC_DEMO_MOTION/);

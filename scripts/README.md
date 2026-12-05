@@ -16,7 +16,9 @@ demo/recording branch  ──►  record-demo.mjs  ──►  recordings/demo.we
 
 1. **Be on the `demo/recording` branch.** It bypasses the auth gate and
    neutralizes `proxy.ts` (`middleware.ts` before Next 16) so every tour page renders in-code demo
-   fixtures (`frontend/lib/data.ts`) with no backend, DB or Supabase env.
+   fixtures (`frontend/lib/data.ts`) with no backend or DB. The env modules still
+   need `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and
+   `NEXT_PUBLIC_TOKENMOTH_API_URL` set (placeholders work: `frontend/.env.ci.example`).
    This branch is throwaway — never merge it.
 2. **Record:** `node scripts/record-demo.mjs`
    Reuses a running dev server at `http://localhost:3000`, else boots

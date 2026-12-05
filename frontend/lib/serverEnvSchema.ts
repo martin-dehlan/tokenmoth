@@ -7,8 +7,8 @@ import type { PublicEnv } from "./envSchema";
 
 const serverSchema = z.object({
   // The API as the server reaches it; falls back to the public URL. An empty
-  // value counts as unset.
-  TOKENMOTH_API_URL: z.preprocess((v) => (v === "" ? undefined : v), z.url().optional()),
+  // value counts as unset; http(s) only (plain z.url() accepts `localhost:8080`).
+  TOKENMOTH_API_URL: z.preprocess((v) => (v === "" ? undefined : v), z.url({ protocol: /^https?$/ }).optional()),
 });
 
 export type ServerEnv = { apiUrl: string };
