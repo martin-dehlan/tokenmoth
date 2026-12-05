@@ -5,8 +5,9 @@ import posthog from "posthog-js";
 import Link from "next/link";
 import { fmtUsd } from "@/lib/format";
 import type { Budget } from "@/lib/types";
+import { publicEnv } from "@/lib/env.public";
 
-const PH = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+const PH = publicEnv.posthogKey;
 
 // In-app budget feedback (#30). A budget that exists is always visible as a
 // slim progress track with month-to-date spend; at 80% (warn) and 100% (over)

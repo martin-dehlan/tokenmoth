@@ -10,6 +10,7 @@ import {
   writeConsent,
   type Consent,
 } from "@/lib/consent";
+import { publicEnv } from "@/lib/env.public";
 
 const COPY = {
   en: {
@@ -49,7 +50,7 @@ const COPY = {
   },
 };
 
-const PH = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+const PH = publicEnv.posthogKey;
 
 // Opt-in consent banner. Shows on first visit when an analytics key is set and
 // no choice has been made yet. "Ablehnen" is equally prominent as "Akzeptieren"

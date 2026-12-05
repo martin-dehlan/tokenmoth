@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
+import { publicEnv } from "@/lib/env.public";
 
 // OAuth redirect target. Sets session cookies DIRECTLY on the redirect response
 // (cookies via next/headers don't reliably attach to a redirect).
@@ -43,8 +44,8 @@ export async function GET(request: NextRequest) {
 
   const response = NextResponse.next();
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    publicEnv.supabaseUrl,
+    publicEnv.supabaseAnonKey,
     {
       cookies: {
         getAll() {

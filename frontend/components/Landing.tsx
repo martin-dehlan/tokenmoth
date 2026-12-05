@@ -10,8 +10,9 @@ import ThemeToggle from "@/components/ThemeToggle";
 import { detectOs, installSequence, methodNote, type Method, type Os } from "@/lib/install";
 import { createClient } from "@/lib/supabase/client";
 import { readConsent } from "@/lib/consent";
+import { publicEnv } from "@/lib/env.public";
 
-const PH = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+const PH = publicEnv.posthogKey;
 
 // Setup args shown to guests. The key is never part of the command: setup asks
 // for it, and /onboarding shows it next to the command (#263).

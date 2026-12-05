@@ -5,6 +5,7 @@ import PostHogProvider from "@/components/PostHogProvider";
 import ConsentBanner from "@/components/ConsentBanner";
 import Footer from "@/components/Footer";
 import TimezoneCookie from "@/components/TimezoneCookie";
+import { publicEnv } from "@/lib/env.public";
 
 const jetbrainsMono = JetBrains_Mono({
   subsets: ["latin"],
@@ -24,7 +25,7 @@ const themeInit = `(function(){try{var t=localStorage.getItem('theme');var d=t?t
 // Demo-only motion intensity (#207): set NEXT_PUBLIC_DEMO_MOTION=full (the
 // recording does) to mark <html data-motion="full"> so transitions/stagger read
 // on camera. Unset in prod, so the everyday app stays calm.
-const demoMotion = process.env.NEXT_PUBLIC_DEMO_MOTION === "full" ? "full" : undefined;
+const demoMotion = publicEnv.demoMotion;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

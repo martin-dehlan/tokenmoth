@@ -8,9 +8,10 @@ import MethodSelect from "@/components/MethodSelect";
 import BackfillCommand from "@/components/BackfillCommand";
 import CopyIconButton from "@/components/CopyIconButton";
 import { detectOs, installSequence, methodNote, type Method, type Os } from "@/lib/install";
+import { publicEnv } from "@/lib/env.public";
 
-const PH = process.env.NEXT_PUBLIC_POSTHOG_KEY;
-const API_URL = process.env.NEXT_PUBLIC_TOKENMOTH_API_URL ?? "http://localhost:8080";
+const PH = publicEnv.posthogKey;
+const API_URL = publicEnv.apiUrl;
 
 // How long to wait for the first session before showing troubleshooting + an
 // escape hatch to the dashboard. Polling continues in the background regardless.

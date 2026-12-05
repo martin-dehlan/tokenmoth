@@ -170,14 +170,14 @@ Remove the hook cleanly with `tokenmoth uninstall` (touches only tokenmoth's ent
 ```bash
 cd frontend
 npm install
-cp .env.example .env.local     # set TOKENMOTH_API_URL + TOKENMOTH_API_KEY
+cp .env.example .env.local     # set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, NEXT_PUBLIC_TOKENMOTH_API_URL
 npm run dev                    # http://localhost:3000
 ```
 
-The dashboard fetches per-repo rollups from the API's `GET /v1/repos` (server
-component, `Bearer` auth). With no key set it renders **demo mode** (a banner +
-sample data) so it always works offline. Set `TOKENMOTH_API_KEY` / `TOKENMOTH_API_URL`
-to switch to **live** mode (`● LIVE` indicator).
+The dashboard reads per-repo rollups from the API with the signed-in user's
+Supabase token. The three values above are required: a missing or malformed one
+fails `npm run dev` and `next build` with the variable's name (`lib/envSchema.ts`).
+`TOKENMOTH_API_URL` is optional and overrides the API URL the server uses.
 
 ### Style
 
