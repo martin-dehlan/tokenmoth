@@ -122,11 +122,6 @@ line when it lands; delete the section when empty.
 - A component library (`components/ui/`, shadcn).
 - `lib/queries/<domain>.ts` and kebab-case lib files: reads stay in `lib/data.ts` (server
   only, invariant 4), and lib files are camelCase (`lib/groupMutations.ts`).
-- `store/facts.json`: TokenMoth sells nothing (paid plans dropped in dc1e1a6; only the unused
-  billing columns of migration 0011 remain), so there are no prices to check and
-  `scripts/check_prices.py` is synced but not run. The Claude plan prices in
-  `components/PlanBudget.tsx` are Anthropic's, in the signed-in app only. A paid plan brings the
-  facts file and the check.
 - Test cards in the repo: `scripts/check_test_card.mjs` is synced but not in CI, because owner
   cards live in issue and PR comments, not in files.
 
@@ -155,9 +150,9 @@ cd frontend && npm ci && npx tsc --noEmit && npm run build   # needs the env of 
 cd frontend && node ../scripts/check_web_ui_rules.mjs origin/main   # UI tokens, slop, icon labels (added lines)
 cd frontend && node ../scripts/check_web_release.mjs                # env names listed in .env.example
 cd frontend && node ../scripts/check_web_layers.mjs --all --env-module lib/env.ts --env-module lib/env.public.ts   # client/server boundary, env reads only in the env modules
-cd frontend && python3 ../scripts/check_env.py --process-env --scripts-root ..   # no secret in a NEXT_PUBLIC_ value or a script's output
+python3 scripts/check_env.py --tree --process-env  # repo root: no secret in a NEXT_PUBLIC_ value or a script's output (every app folder + root files)
 python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
-python3 scripts/check_prices.py <built page.html>                 # only once TokenMoth sells something: prices, plans, trials = store/facts.json
+python3 scripts/check_prices.py <built page.html>                 # same time, every language: TokenMoth sells nothing (store/facts.json "plans": []), so any price, plan or trial claim fails
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)
 bash <skills>/sync.sh --check --stack web .       # scripts still match the skills repo
 <skills>/upgrade-app.sh --stack web .             # no root package.json, so the stack is passed

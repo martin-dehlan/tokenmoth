@@ -1,0 +1,7 @@
+{
+  "about": "Prices, plan names and trial lengths the store texts and landing pages may quote. Read every value in the purchase dashboard or the store console, never from memory or old copy, and update confirmed on each change. An app that sells nothing keeps the file with \"plans\": [] and a \"no_plans_reason\" sentence instead. Checked by scripts/check_prices.py (git-workflow, references/price-check.md).",
+  "confirmed": "2026-12-06 No purchase dashboard or store console exists for TokenMoth: it has no RevenueCat project, no App Store or Play listing and no payment provider (Stripe billing was removed in dc1e1a6; only the unused columns of migration 0011 remain).",
+  "plans": [],
+  "no_plans_reason": "TokenMoth is free and open source and sells nothing; the Claude plan prices in the signed-in budget picker are Anthropic's, not ours.",
+  "other_amounts": {}
+}
