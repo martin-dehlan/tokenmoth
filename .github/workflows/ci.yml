@@ -114,12 +114,12 @@ jobs:
       - name: release gates
         working-directory: frontend
         run: node ../scripts/check_web_release.mjs
-      # No secret in a NEXT_PUBLIC_ value or in a file a script prints. Like the pre-commit
-      # hook, from the folder that holds scripts/ (the repo root, not the job's frontend/): every app folder below it
-      # (frontend/, npm/) and the files outside them. An older synced check_env.py cannot
+      # No secret in a NEXT_PUBLIC_ value or in a file a script prints.
+      # Like the pre-commit hook, from the folder that holds scripts/ (working-directory: . where the
+      # job defaults to an app subfolder): every app folder below it at any depth, and the files
+      # outside them (a root bootstrap.sh, supabase/seed.sh). An older synced check_env.py cannot
       # run this form; the step then says to sync.
       - name: env guard
-        working-directory: .
         run: |
           rc=0; out=$(python3 scripts/check_env.py --tree --process-env 2>&1) || rc=$?
           printf '%s\n' "$out"
