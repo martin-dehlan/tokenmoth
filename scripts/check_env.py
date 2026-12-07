@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-# skills@9bb5b81 (managed by skills/sync.sh, edit it there)
+# skills@733d6e6 (managed by skills/sync.sh, edit it there)
 """Env guard: no secret in a value a client can read, no secret left in a file a script wrote.
 
 The rules are git-workflow, references/env-files.md. Values are never printed: a finding names
 the file, the line, the variable and the kind of secret.
 
-Usage: python3 scripts/check_env.py [--process-env] [--no-files] [--scripts-root DIR]
+Usage: python3 scripts/check_env.py --tree [--process-env]
+       python3 scripts/check_env.py [--process-env] [--no-files] [--scripts-root DIR]
        python3 scripts/check_env.py --names NAME[,NAME...] (--in FILE | --process-env)
-       run from the app root (the folder with package.json or pubspec.yaml); an app in a subfolder
-       below the synced scripts/ runs it from that subfolder, with ../scripts in rule 3:
-       cd frontend && python3 ../scripts/check_env.py --scripts-root ..
+       --tree runs from the folder that holds scripts/ (the hook and CI); the other forms run from
+       the app root (the folder with package.json or pubspec.yaml).
   --names        only check that these names are set (not empty, as dotenv reads it) in FILE, or
                  in the environment with --process-env: the check after the owner filled in
                  values. Prints set / missing / empty per name, never a value; a missing name
@@ -18,7 +18,18 @@ Usage: python3 scripts/check_env.py [--process-env] [--no-files] [--scripts-root
                  secret set in the host for a client variable stops the build before it is inlined
   --no-files     skip rules 2 and 3 (the build image has no local files to scan)
   --scripts-root rule 3 also reads DIR/scripts (DIR: the folder that holds scripts/, such as ..),
-                 which lies outside an app folder below it; the pre-commit hook passes it then
+                 which lies outside an app folder below it; the older CI form of such an app
+                 (cd frontend && python3 ../scripts/check_env.py --scripts-root ..), still valid,
+                 but it reads no other root file: --tree does
+  --tree         what the pre-commit hook and CI run, from the folder that holds scripts/: every app
+                 folder below it (a package.json or pubspec.yaml at any depth, tracked or not
+                 ignored, never in scripts/ or a DEP_DIRS folder) gets all rules, each under "Env guard in <folder>/:",
+                 and the files outside them (root seed output and scripts, a tooling-only root
+                 manifest's folder) get them in the run of ./; each file is read once. Only a
+                 folder with a finding is headed; a clean run prints "check_env: ok (N folders)".
+                 Exit 2 when this folder has no manifest and no app folder lies below, or a
+                 listing fails. An app folder deleted from disk is skipped. Takes --process-env
+                 (CI of a web app), whose findings come once, in the run of ./; nothing else.
 
 Rules:
   1. A client value holds no secret. Client values: every NEXT_PUBLIC_, VITE_, EXPO_PUBLIC_ and
@@ -54,6 +65,7 @@ import base64
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 
@@ -70,7 +82,7 @@ SHAPES = [
 ]
 JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.(eyJ[A-Za-z0-9_-]{8,})\.[A-Za-z0-9_-]{8,}")
 SKIP_DIRS = {"node_modules", ".git", ".next", ".open-next", ".wrangler", ".dart_tool", "build", "dist",
-             "out", "coverage", "Pods", ".gradle", ".turbo", ".vercel", ".claude"}
+             "out", "coverage", "Pods", ".gradle", ".turbo", ".vercel", ".claude", ".venv", "venv", "vendor"}
 # Where keys are meant to sit (the gitignore template's signing, service-account and secrets
 # rows): rule 2 leaves them alone, they are key files by design.
 KEY_DIRS = {"secrets", "credentials"}
@@ -80,6 +92,11 @@ MAX_BYTES = 1_000_000
 # git's own variables point a command at another work tree: a hook in a linked worktree gets
 # GIT_DIR, and git ls-files from an app subfolder would then list nothing
 GIT_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX")}
+# The caller's pathspec settings would change what "*/package.json" matches.
+LIST_ENV = {k: v for k, v in GIT_ENV.items() if not (k.startswith("GIT_") and k.endswith("_PATHSPECS"))}
+MANIFESTS = ("package.json", "pubspec.yaml")
+# Third-party packages and session worktrees (another checkout): never an app folder of this one.
+DEP_DIRS = {"node_modules", ".venv", "venv", "vendor", ".claude"}
 
 
 def secret_kind(value):
@@ -117,22 +134,23 @@ def read_lines(path):
         return []
 
 
-def bundled_env_files():
+def bundled_env_files(base="."):
     """Env files a mobile app ships as assets: a pubspec.yaml list entry naming one at any path
     (`- assets/.env`, `- path: .env.dev`), or one inside a listed folder (`- assets/`). Flutter
-    bundles a folder's files, dotfiles too, but not its subfolders."""
+    bundles a folder's files, dotfiles too, but not its subfolders. Paths from base."""
     found = set()
-    for line in read_lines("pubspec.yaml"):
+    for line in read_lines(os.path.join(base, "pubspec.yaml")):
         m = re.match(r"^\s*-\s*(?:path:\s*)?['\"]?([^'\"\s#]+)", line)
         if not m:
             continue
         entry = m.group(1)
         if entry.endswith("/"):
             try:
-                names = os.listdir(entry)
+                names = os.listdir(os.path.join(base, entry))
             except OSError:
                 continue
-            found.update(f for f in (os.path.join(entry, n) for n in names if env_file(n)) if os.path.isfile(f))
+            found.update(f for f in (os.path.join(entry, n) for n in names if env_file(n))
+                         if os.path.isfile(os.path.join(base, f)))
         elif env_file(os.path.basename(entry)):
             found.add(entry)
     return {os.path.normpath(p).replace(os.sep, "/") for p in found}
@@ -557,19 +575,217 @@ def credential_prints(path, text, lang):
     return findings
 
 
-def script_files(base=None):
+def script_files(base=None, apps=frozenset()):
     """Scripts in scope for rule 3: under scripts/, or named *seed*, *provision*, *bootstrap*.
-    base: only base/scripts, named by their path from here (../scripts/seed.sh)."""
+    base: only base/scripts, named by their path from here (../scripts/seed.sh). apps: --tree's
+    app folders, so a SKIP_DIRS name counts only below the folder a file belongs to."""
     cmd = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-    out = subprocess.run(cmd + (["--", "scripts"] if base else []), cwd=base, capture_output=True,
-                         check=True, env=GIT_ENV).stdout.decode("utf-8", "replace")
+    out = os.fsdecode(subprocess.run(cmd + (["--", "scripts"] if base else []), cwd=base, capture_output=True,
+                                     check=True, env=GIT_ENV).stdout)
     for p in sorted(set(filter(None, out.split("\0")))):
-        parts = p.split("/")
+        parts = (p if base else inside(p, apps)[1]).split("/")   # skip dirs count below the app folder
         lang = SCRIPT_LANG.get(os.path.splitext(p)[1].lower())
         if (not lang or set(parts[:-1]) & SKIP_DIRS or p.endswith(".min.js")
                 or not ("scripts" in parts[:-1] or SCRIPT_NAME.search(parts[-1]))):
             continue
         yield (os.path.normpath(os.path.join(base, p)).replace(os.sep, "/") if base else p), lang
+
+
+def client_findings(base, process_env):
+    """Rule 1 for the app in base: findings named from base."""
+    findings = []
+    bundled = bundled_env_files(base)
+    local = {n for n in os.listdir(base) if env_file(n) and os.path.isfile(os.path.join(base, n))}
+    # a bundled file below the root too: rule 2 skips env files
+    for name in sorted(local | {p for p in bundled if os.path.isfile(os.path.join(base, p))}):
+        whole_file_client = name in bundled
+        for n, line in enumerate(read_lines(os.path.join(base, name)), 1):
+            m = KEY_LINE.match(line)
+            if not m:
+                continue
+            key, value = m.group(1), m.group(2).strip("'\"")
+            if not (whole_file_client or CLIENT_PREFIX.match(key)):
+                continue
+            kind = secret_kind(value)
+            if kind:
+                where = "bundled into the app" if whole_file_client else "inlined into the client"
+                findings.append(f"{name}:{n}: {key} holds {kind}, and {where} → move it to a server-only name "
+                                f"(rotate it first if it was ever built or deployed)")
+    if process_env:
+        for key in sorted(os.environ):
+            if CLIENT_PREFIX.match(key):
+                kind = secret_kind(os.environ[key])
+                if kind:
+                    findings.append(f"environment: {key} holds {kind}, and the build inlines it into the client → "
+                                    f"set the secret under a server-only name in the host and rotate it")
+    return findings
+
+
+def ignored_files(apps=frozenset()):
+    """Rule 2's files: git-ignored, from here, outside SKIP_DIRS, KEY_DIRS and the env files.
+    apps: --tree's app folders, so those names count only below the folder a file belongs to."""
+    out = os.fsdecode(subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                                      "--directory"], capture_output=True, check=True, env=GIT_ENV).stdout)
+    paths = set()
+    for entry in filter(None, out.split("\0")):
+        rel = inside(entry, apps)[1]
+        if entry.endswith("/"):
+            if set(rel.rstrip("/").split("/")) & (SKIP_DIRS | KEY_DIRS):
+                continue
+            for base, dirs, files in os.walk(entry):
+                dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+                paths.update(os.path.join(base, f).replace(os.sep, "/") for f in files)
+        elif not set(rel.split("/")[:-1]) & SKIP_DIRS:
+            paths.add(entry)
+    return sorted(p for p in paths if not (env_file(os.path.basename(p)) or KEY_FILE.search(os.path.basename(p))
+                                           or set(inside(p, apps)[1].split("/")[:-1]) & KEY_DIRS))
+
+
+def file_finding(path, name):
+    """Rule 2 for one file: the finding for its first secret, named `name`, or None."""
+    try:
+        if os.path.getsize(path) > MAX_BYTES:
+            return None
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if b"\0" in data[:4096]:
+        return None
+    for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+        kind = secret_kind(line)
+        if kind:
+            return (f"{name}:{n}: holds {kind} in a file outside the env files → delete the file; "
+                    f"a script writes a created credential to an env file, the host or an owner-only file "
+                    f"outside the repo")
+    return None
+
+
+def print_findings(path, name, lang):
+    """Rule 3 for one script, its findings named `name`."""
+    try:
+        if os.path.getsize(path) > MAX_BYTES:
+            return []
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return []
+    if b"\0" in data[:4096]:
+        return []
+    return credential_prints(name, data.decode("utf-8", "replace"), lang)
+
+
+def app_folders():
+    """--tree: folders below here with a package.json or pubspec.yaml that is tracked or untracked
+    and not ignored (a staged app outside a `git commit <path>`, a folder moved without git mv), at
+    any depth; not scripts/ (the synced copies) and nothing in or below a DEP_DIRS folder. A
+    build-output name does not hide an app (packages/build/ is one): skipping one fails open."""
+    out = os.fsdecode(subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"]
+                                     + [f"*/{m}" for m in MANIFESTS],
+                                     stdout=subprocess.PIPE, check=True, env=LIST_ENV).stdout)
+    apps = set()
+    for p in filter(None, out.split("\0")):
+        parts = p.split("/")
+        if parts[-1] in MANIFESTS and len(parts) > 1 and parts[0] != "scripts" and not set(parts[:-1]) & DEP_DIRS:
+            apps.add("/".join(parts[:-1]))
+    return sorted(apps)
+
+
+def missing(folder):
+    """Nothing is there to read: no such folder (or a file in its place). Any other stat error
+    (a parent without search permission) is no reason to skip: the run then fails on it."""
+    try:
+        return not stat.S_ISDIR(os.stat(folder).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+
+
+def inside(path, apps):
+    """(the app folder that holds path, or ".", and the path from that folder)."""
+    f = owner(path, apps)
+    return f, (path if f == "." else path[len(f) + 1:])
+
+
+def owner(path, apps):
+    """The deepest app folder that holds path (from here), else "."."""
+    parts = path.split("/")[:-1]
+    while parts:
+        if "/".join(parts) in apps:
+            return "/".join(parts)
+        parts.pop()
+    return "."
+
+
+def report(findings):
+    if findings:
+        print(f"check_env: {len(findings)} finding(s) (values not shown)")
+        for f in findings:
+            print(f"  {f}")
+        return 1
+    print("check_env: ok")
+    return 0
+
+
+def tree(process_env=False):
+    """--tree: the root and every app folder below, each file read once (see the usage).
+    process_env: rule 1 also reads this process's environment, once, in the run of ./."""
+    try:
+        apps = app_folders()
+    except (OSError, subprocess.CalledProcessError):
+        print("check_env: the env guard could not list the app folders (git ls-files failed, its message is above)")
+        return 2
+    if not apps and not any(os.path.isfile(m) for m in MANIFESTS):
+        print("check_env: the env guard found no app folder, so nothing was checked.\n"
+              f"  {os.getcwd()} has no package.json or pubspec.yaml, and git tracks none in a folder below it.\n"
+              "  Fix: commit the app's package.json or pubspec.yaml.")
+        return 2
+    gone = [a for a in apps if missing(a)]   # deleted or moved away: nothing to read
+    for a in gone:
+        print(f"check_env: skipped {a}/ (not on disk)")
+    apps = [a for a in apps if a not in gone]
+    folders = ["."] + apps
+    found = {f: [] for f in folders}
+    in_app = set(apps)
+    try:
+        ignored, scripts = ignored_files(in_app), list(script_files(apps=in_app))
+    except (OSError, subprocess.CalledProcessError):
+        print("check_env: git ls-files failed (not a git repo?)")
+        return 2
+    for p in ignored:
+        f, name = inside(p, in_app)
+        hit = file_finding(p, name)
+        if hit:
+            found[f].append(hit)
+    for p, lang in scripts:
+        f, name = inside(p, in_app)
+        found[f] += print_findings(p, name, lang)
+    if not apps:
+        try:
+            return report(client_findings(".", process_env) + found["."])
+        except OSError as e:
+            print(f"check_env: could not run: {e}")
+            return 2
+    # Several folders: only one with a finding or an error gets its heading, then one summary line.
+    bad, broken = 0, 0
+    for f in folders:
+        heading = "Env guard in ./ (all but the app folders below):" if f == "." else f"Env guard in {f}/:"
+        try:
+            hits = client_findings(f, process_env and f == ".") + found[f]
+        except OSError as e:
+            print(f"{heading}\ncheck_env: could not run in {f}/: {e}")
+            broken += 1
+            continue
+        if hits:
+            print(heading)
+            report(hits)
+            bad += 1
+    if not bad and not broken:
+        print(f"check_env: ok ({len(folders)} folders)")
+        return 0
+    print(f"check_env: {len(folders)} folders checked, findings in {bad}, could not run in {broken}")
+    return 2 if broken else 1
 
 
 def main(argv):
@@ -600,14 +816,21 @@ def main(argv):
             else:
                 source = v
             flags.add(a)
-        elif a in ("--process-env", "--no-files"):
+        elif a in ("--process-env", "--no-files", "--tree"):
             flags.add(a)
         else:
             print(f"check_env: unknown option {a}", file=sys.stderr)
             return 2
-    if not (os.path.isfile("package.json") or os.path.isfile("pubspec.yaml")):
-        print("check_env: run from the app root (package.json or pubspec.yaml); an app in a subfolder "
-              "below scripts/ runs it from that subfolder (cd frontend && python3 ../scripts/check_env.py --scripts-root ..)",
+    if "--tree" in flags:
+        if flags - {"--tree", "--process-env"}:
+            print("check_env: --tree takes only --process-env: it reads every folder's files itself (rules 2 "
+                  "and 3, the root's scripts/ too), so not with --no-files, --scripts-root, --names or --in",
+                  file=sys.stderr)
+            return 2
+        return tree("--process-env" in flags)
+    if not any(os.path.isfile(m) for m in MANIFESTS):
+        print("check_env: run from the app root (package.json or pubspec.yaml), or with --tree from the folder "
+              "that holds scripts/ (every app folder below it, at any depth, and the files outside them)",
               file=sys.stderr)
         return 2
     if "--scripts-root" in flags and ("--names" in flags or "--no-files" in flags):
@@ -622,75 +845,11 @@ def main(argv):
         print("check_env: --in only goes with --names", file=sys.stderr)
         return 2
 
-    findings = []
-    bundled = bundled_env_files()
-    local = {n for n in os.listdir(".") if env_file(n) and os.path.isfile(n)}
-
-    # 1: client values hold no secret (a bundled file below the root too: rule 2 skips env files)
-    for name in sorted(local | {p for p in bundled if os.path.isfile(p)}):
-        whole_file_client = name in bundled
-        for n, line in enumerate(read_lines(name), 1):
-            m = KEY_LINE.match(line)
-            if not m:
-                continue
-            key, value = m.group(1), m.group(2).strip("'\"")
-            if not (whole_file_client or CLIENT_PREFIX.match(key)):
-                continue
-            kind = secret_kind(value)
-            if kind:
-                where = "bundled into the app" if whole_file_client else "inlined into the client"
-                findings.append(f"{name}:{n}: {key} holds {kind}, and {where} → move it to a server-only name "
-                                f"(rotate it first if it was ever built or deployed)")
-    if "--process-env" in flags:
-        for key in sorted(os.environ):
-            if CLIENT_PREFIX.match(key):
-                kind = secret_kind(os.environ[key])
-                if kind:
-                    findings.append(f"environment: {key} holds {kind}, and the build inlines it into the client → "
-                                    f"set the secret under a server-only name in the host and rotate it")
-
-    # 2: no secret in a git-ignored file outside the env files
+    # 1: client values hold no secret
+    findings = client_findings(".", "--process-env" in flags)
     if "--no-files" not in flags:
         try:
-            out = subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
-                                 capture_output=True, check=True, env=GIT_ENV).stdout.decode("utf-8", "replace")
-        except (OSError, subprocess.CalledProcessError):
-            print("check_env: git ls-files failed (not a git repo?)", file=sys.stderr)
-            return 2
-        paths = set()
-        for entry in filter(None, out.split("\0")):
-            if entry.endswith("/"):
-                if set(entry.rstrip("/").split("/")) & (SKIP_DIRS | KEY_DIRS):
-                    continue
-                for base, dirs, files in os.walk(entry):
-                    dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-                    paths.update(os.path.join(base, f).replace(os.sep, "/") for f in files)
-            elif not set(entry.split("/")[:-1]) & SKIP_DIRS:
-                paths.add(entry)
-        for p in sorted(paths):
-            name = os.path.basename(p)
-            if env_file(name) or KEY_FILE.search(name) or set(p.split("/")[:-1]) & KEY_DIRS:
-                continue
-            try:
-                if os.path.getsize(p) > MAX_BYTES:
-                    continue
-                with open(p, "rb") as f:
-                    data = f.read()
-            except OSError:
-                continue
-            if b"\0" in data[:4096]:
-                continue
-            for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-                kind = secret_kind(line)
-                if kind:
-                    findings.append(f"{p}:{n}: holds {kind} in a file outside the env files → delete the file; "
-                                    f"a script writes a created credential to an env file, the host or an owner-only file "
-                                    f"outside the repo")
-                    break
-
-    # 3: a script prints no credential in full
-    if "--no-files" not in flags:
-        try:
+            ignored = ignored_files()
             scripts = list(script_files())
             if scripts_root:   # the same file twice (DIR is this folder) is read once
                 seen = {os.path.normcase(os.path.realpath(p)) for p, _ in scripts}
@@ -699,24 +858,12 @@ def main(argv):
         except (OSError, subprocess.CalledProcessError):
             print("check_env: git ls-files failed (not a git repo?)", file=sys.stderr)
             return 2
+        # 2: no secret in a git-ignored file outside the env files
+        findings += filter(None, (file_finding(p, p) for p in ignored))
+        # 3: a script prints no credential in full
         for p, lang in scripts:
-            try:
-                if os.path.getsize(p) > MAX_BYTES:
-                    continue
-                with open(p, "rb") as f:
-                    data = f.read()
-            except OSError:
-                continue
-            if b"\0" not in data[:4096]:
-                findings += credential_prints(p, data.decode("utf-8", "replace"), lang)
-
-    if findings:
-        print(f"check_env: {len(findings)} finding(s) (values not shown)")
-        for f in findings:
-            print(f"  {f}")
-        return 1
-    print("check_env: ok")
-    return 0
+            findings += print_findings(p, p, lang)
+    return report(findings)
 
 
 if __name__ == "__main__":

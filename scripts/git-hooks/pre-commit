@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@9bb5b81 (managed by skills/sync.sh, edit it there)
+# skills@733d6e6 (managed by skills/sync.sh, edit it there)
 # Pre-commit hook: block the commit if staged changes contain a secret.
 # Installed by `bash scripts/install-git-hooks.sh`.
 set -euo pipefail
@@ -38,64 +38,30 @@ fi
 
 # Env guard (git-workflow, Env files): no secret in a client value, none in a file a script wrote.
 # It reads git-ignored files, which gitleaks never sees. Skipped where the app has no copy yet.
-# It runs in the app folder: the one that holds scripts/ when it has a package.json or
-# pubspec.yaml, else each folder one or two levels below it with a tracked one (frontend/,
-# apps/web/; never scripts/ itself or under node_modules). The run in the first of those also
-# reads the scripts/ above it for rule 3 (--scripts-root). Other files at the root outside the
-# app folders are not read, and an app three or more levels down is not seen (#344). No app
-# folder, a failed listing or a guard that cannot run blocks: a secret guard fails closed.
-# Python gets relative paths only (../scripts), so Git Bash has no /c/... path to convert.
+# One run (check_env.py --tree) from the folder that holds scripts/: each app folder below it, at
+# any depth (a package.json or pubspec.yaml, tracked or untracked and not ignored; never scripts/
+# or one inside node_modules, a venv, vendor/ or .claude/), gets all rules, and the root gets them for what lies
+# outside the apps (root seed output and scripts, beside a tooling-only root package.json); a
+# folder with a finding is headed by its name. One Python start and a few git calls, however
+# many apps. No app folder, a failed listing or a guard that cannot run blocks: a secret guard
+# fails closed. Python gets no path argument, so Git Bash has no /c/... path to convert.
 guard_dir="${app:-$root}"
 if [ -f "$guard_dir/scripts/check_env.py" ]; then
   py=python3; case "$(command -v python3)" in ""|*/WindowsApps/*) py=python ;; esac   # Windows: python3 is a Store stub
   if ! "$py" -c 'import sys; sys.exit(sys.version_info[0] < 3)' >/dev/null 2>&1; then
     echo "Env guard skipped: no Python 3 found (CI runs it). Install Python 3 to run it here." >&2
   else
-    nl=$'\n'; dirs=""
-    if [ -f "$guard_dir/package.json" ] || [ -f "$guard_dir/pubspec.yaml" ]; then
-      dirs=".$nl"
-    else
-      # The hook's GIT_DIR and index belong to the repo root: git finds its own from the folder.
-      # Pathspec settings from the caller would change what '*/' matches. A listing that ends
-      # with the record "/" (no path is one) ran to the end.
-      listed=0
-      while IFS= read -r -d '' f; do
-        [ "$f" = / ] && { listed=1; continue; }
-        case "/$f" in /scripts/*|*/node_modules/*|*/*/*/*/*) continue ;; esac   # 3+ folders down too
-        d="${f%/*}"
-        case "$nl$dirs" in *"$nl$d$nl"*) ;; *) dirs="$dirs$d$nl" ;; esac
-      done < <(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_LITERAL_PATHSPECS \
-                 GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
-               git -C "$guard_dir" ls-files -z -- '*/package.json' '*/pubspec.yaml' && printf '/\0')
-      if [ "$listed" != 1 ]; then
-        echo "Commit blocked: the env guard could not list the app folders (git ls-files failed, its message is above)." >&2
-        exit 1
-      fi
-    fi
-    if [ -z "$dirs" ]; then
-      echo "Commit blocked: the env guard found no app folder, so nothing was checked." >&2
-      echo "  $guard_dir has no package.json or pubspec.yaml, and git tracks none one or two folders below it." >&2
-      echo "  Fix: commit the app's package.json or pubspec.yaml; an app deeper down gets its own scripts/ (sync.sh <app folder>)." >&2
+    guard=0; said=$(cd "$guard_dir" || exit 2; "$py" scripts/check_env.py --tree </dev/null 2>&1) || guard=$?
+    [ -z "$said" ] || printf '%s\n' "$said" >&2
+    if [ "$guard" = 1 ]; then
+      echo "Commit blocked by the env guard above (values are not shown)." >&2
+      exit 1
+    elif [ "$guard" != 0 ]; then
+      echo "Commit blocked: the env guard could not run (exit $guard); its message is above." >&2
+      case "$said" in *"unknown option --tree"*)
+        echo "  scripts/check_env.py is older than this hook: sync both (sync.sh <app>)." >&2 ;;
+      esac
       exit 1
     fi
-    found=0; broken=0; first=1
-    while IFS= read -r d; do
-      [ -n "$d" ] || continue
-      if [ "$d" = . ]; then run=(scripts/check_env.py); where=""
-      else
-        up=..; case "$d" in */*) up=../.. ;; esac
-        run=("$up/scripts/check_env.py"); where=" in $d/"
-        if [ "$first" = 1 ]; then run+=(--scripts-root "$up"); first=0; fi
-        echo "Env guard in $d/:" >&2   # a finding names its file from this folder
-      fi
-      guard=0; (cd "$guard_dir/$d" || exit 2; "$py" "${run[@]}" </dev/null >&2) || guard=$?
-      if [ "$guard" = 1 ]; then found=1
-      elif [ "$guard" != 0 ]; then
-        echo "Commit blocked: the env guard could not run$where (exit $guard); its message is above." >&2
-        broken=1
-      fi
-    done <<<"$dirs"
-    if [ "$found" = 1 ]; then echo "Commit blocked by the env guard above (values are not shown)." >&2; fi
-    if [ "$found" = 1 ] || [ "$broken" = 1 ]; then exit 1; fi
   fi
 fi
