@@ -55,9 +55,11 @@ pub(crate) async fn empty_db() -> Option<TestDb> {
         .execute(&admin)
         .await
         .expect("create test database");
+    // Statement cache off, as in `build_app`.
+    let opts = admin_opts.database(&name).statement_cache_capacity(0);
     let pool = PgPoolOptions::new()
         .max_connections(4)
-        .connect_with(admin_opts.database(&name))
+        .connect_with(opts)
         .await
         .expect("connect to test database");
     Some(TestDb { pool, admin, name })
