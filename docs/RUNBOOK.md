@@ -199,7 +199,7 @@ seen as `true` proves nothing (wrong hash or project).
     `sb_secret_...`, or the legacy `service_role` key) in the API's env. The key bypasses
     RLS: Render and the local `.env` only, never Vercel or a `NEXT_PUBLIC_` name.
   - At startup the API looks up a user id that never exists; a missing or refused key
-    stops the start (`SUPABASE_SECRET_KEY not accepted …` or `… must be set …` in the
+    stops the start (`check SUPABASE_URL and SUPABASE_SECRET_KEY …` or `… must be set …` in the
     log), and Render keeps the previous instance serving. Set the key on Render before
     deploying a version that needs it. A Supabase outage at startup only logs a warning.
   - The API tries the Auth delete three times. When it still fails after the rows are

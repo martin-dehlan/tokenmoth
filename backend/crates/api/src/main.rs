@@ -52,6 +52,7 @@ struct AuthAdmin {
 enum AuthAdminError {
     Unreachable(String),
     Status(u16),
+    BadUrl,
 }
 
 impl AuthAdminError {
@@ -61,6 +62,7 @@ impl AuthAdminError {
         match self {
             AuthAdminError::Unreachable(_) => true,
             AuthAdminError::Status(s) => *s >= 500 || *s == 429,
+            AuthAdminError::BadUrl => false,
         }
     }
 }
@@ -73,6 +75,7 @@ impl std::fmt::Display for AuthAdminError {
         match self {
             AuthAdminError::Unreachable(e) => write!(f, "auth admin API unreachable: {e}"),
             AuthAdminError::Status(s) => write!(f, "auth admin API answered {s}"),
+            AuthAdminError::BadUrl => write!(f, "SUPABASE_URL is not a valid URL"),
         }
     }
 }
@@ -139,7 +142,7 @@ impl AuthAdmin {
             .json(&serde_json::json!({ "should_soft_delete": false }))
             .send()
             .await
-            .map_err(|e| AuthAdminError::Unreachable(e.without_url().to_string()))?;
+            .map_err(send_error)?;
         match res.status().as_u16() {
             200..=299 => Ok(()),
             404 if user_not_found(res).await => Ok(()),
@@ -155,11 +158,21 @@ impl AuthAdmin {
             .send(self.http.get(self.user_url(uuid::Uuid::nil())))
             .send()
             .await
-            .map_err(|e| AuthAdminError::Unreachable(e.without_url().to_string()))?;
+            .map_err(send_error)?;
         match res.status().as_u16() {
             404 if user_not_found(res).await => Ok(()),
             s => Err(AuthAdminError::Status(s)),
         }
+    }
+}
+
+/// A request that never got an answer. A URL reqwest cannot even build from
+/// (`SUPABASE_URL` without a scheme) is a config error, not an outage.
+fn send_error(e: reqwest::Error) -> AuthAdminError {
+    if e.is_builder() {
+        AuthAdminError::BadUrl
+    } else {
+        AuthAdminError::Unreachable(e.without_url().to_string())
     }
 }
 
@@ -344,7 +357,11 @@ async fn build_app() -> anyhow::Result<Router> {
             Err(e) if e.transient() => {
                 tracing::warn!(error = %e, "auth admin API probe failed; starting anyway")
             }
-            Err(e) => return Err(anyhow::anyhow!("SUPABASE_SECRET_KEY not accepted: {e}")),
+            Err(e) => {
+                return Err(anyhow::anyhow!(
+                    "check SUPABASE_URL and SUPABASE_SECRET_KEY, the Auth admin API refused: {e}"
+                ))
+            }
         }
         Some(Arc::new(admin))
     } else {
@@ -2210,8 +2227,9 @@ async fn delete_me(
             )
         })?;
         // A request of this user that ran between step 1 and 2 (another tab)
-        // passed the session check and made a new `users` row; the Auth user
-        // is gone now, so nothing can make another one.
+        // passed the session check and made a new `users` row. With the Auth
+        // user and its sessions gone, only a request already past its session
+        // check can still insert one: a window of milliseconds.
         sqlx::query("delete from users where supabase_user_id = $1")
             .bind(supa_uid)
             .execute(&st.db)
@@ -3158,5 +3176,10 @@ mod tests {
         assert!(admin.probe().await.unwrap_err().transient());
         let gone = AuthAdmin::new("http://127.0.0.1:9", MOCK_KEY);
         assert!(gone.probe().await.unwrap_err().transient());
+        // A SUPABASE_URL without a scheme is a config error, not an outage.
+        let typo = AuthAdmin::new("x.supabase.co", MOCK_KEY);
+        let e = typo.probe().await.unwrap_err();
+        assert!(matches!(e, AuthAdminError::BadUrl), "{e}");
+        assert!(!e.transient());
     }
 }

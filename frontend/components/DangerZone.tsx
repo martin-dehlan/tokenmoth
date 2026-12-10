@@ -51,7 +51,7 @@ export default function DangerZone() {
       <div className="border-t border-hair pt-5">
         <h3 className="text-[12px] font-medium text-warn mb-1">Delete account</h3>
         <p className="text-[12px] text-muted mb-3">
-          Permanently deletes your account, its sign-in, your API keys (your installed hook stops
+          Permanently deletes your account, its sign-in, its API keys (your installed hook stops
           reporting) and all usage data (GDPR Art. 17). Type{" "}
           <span className="font-mono text-ink">DELETE</span> to confirm.
         </p>
