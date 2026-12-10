@@ -4,7 +4,8 @@ import { verifiedAccessToken } from "@/lib/auth";
 import { env } from "@/lib/env";
 
 // DELETE /api/account → proxies to backend DELETE /v1/me with the user's JWT,
-// then signs the user out. Erases all account data (DSGVO Art. 17, #116).
+// then signs the user out. The API erases all account data and the Supabase
+// sign-in user (DSGVO Art. 17, #116, #328).
 const API = env.apiUrl;
 
 export async function DELETE() {
@@ -34,8 +35,10 @@ export async function DELETE() {
     return NextResponse.json({ error: "delete_failed" }, { status: r.status === 401 ? 401 : 502 });
   }
 
-  // Clear the local session so the user is logged out after deletion.
+  // The API deleted the sign-in user too, which ended all its sessions on the
+  // server (#328), so only the cookies are left to clear. A global sign-out
+  // would ask Supabase about a user that no longer exists.
   const supabase = await createClient();
-  await supabase.auth.signOut();
+  await supabase.auth.signOut({ scope: "local" });
   return new NextResponse(null, { status: 204 });
 }

@@ -235,6 +235,11 @@ pub(crate) fn app(pool: &PgPool) -> Router {
 }
 
 fn app_with(pool: &PgPool, check_sessions: bool) -> Router {
+    app_full(pool, check_sessions, None)
+}
+
+/// `app_with` plus the Supabase Auth admin API at `auth_url` (a `MockAuth`).
+fn app_full(pool: &PgPool, check_sessions: bool, auth_url: Option<&str>) -> Router {
     // Every test sets the same value, so parallel tests can't disagree.
     std::env::set_var("SUPABASE_JWT_SECRET", TEST_JWT_SECRET);
     router(AppState {
@@ -242,6 +247,7 @@ fn app_with(pool: &PgPool, check_sessions: bool) -> Router {
         rate: Arc::new(RateLimiter::per_minute(10_000.0)),
         jwks: Arc::new(Vec::new()),
         check_sessions,
+        auth_admin: auth_url.map(|u| Arc::new(AuthAdmin::new(u, crate::tests::MOCK_KEY))),
     })
 }
 
@@ -1323,4 +1329,138 @@ async fn migrations_apply_as_an_owner_that_cannot_create_roles() {
     let _ = sqlx::query(AssertSqlSafe(format!("drop role if exists \"{owner}\"")))
         .execute(&admin)
         .await;
+}
+
+// ---- #328: deleting an account also deletes its Supabase Auth user ----------
+
+#[tokio::test]
+async fn delete_me_removes_the_rows_then_the_auth_user() {
+    use crate::tests::{mock_auth, MOCK_KEY};
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    auth_sessions_stub(&db.pool).await;
+    let mock = mock_auth(200, serde_json::json!({})).await;
+    let app = app_full(&db.pool, true, Some(&mock.url));
+    let (sub, sid) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    add_session(&db.pool, sid, sub, None).await;
+    let jwt = session_jwt(sub, Some(serde_json::json!(sid.to_string())));
+    let (s, _) = call(&app, "GET", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/keys",
+        Some(&jwt),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert!(s.is_success(), "key created: {s}");
+    let arg = sub.to_string();
+    let before: i32 = ops_check(&db.pool, "user_rows", &arg).await.unwrap();
+    assert!(before >= 2, "users row and api key, got {before}");
+    assert!(mock.seen().is_empty(), "no admin call before the delete");
+
+    let (s, _) = call(&app, "DELETE", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let after: i32 = ops_check(&db.pool, "user_rows", &arg).await.unwrap();
+    assert_eq!(after, 0);
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 1, "one admin call: {seen:?}");
+    assert_eq!(seen[0].method, "DELETE");
+    // The JWT's subject, never the local users.id.
+    assert_eq!(seen[0].path, format!("/auth/v1/admin/users/{sub}"));
+    assert_eq!(seen[0].apikey.as_deref(), Some(MOCK_KEY));
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn delete_me_reports_a_failed_auth_delete_and_a_retry_finishes() {
+    use crate::tests::{mock_auth, not_found};
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let mock = mock_auth(500, serde_json::json!({"msg": "upstream detail"})).await;
+    let app = app_full(&db.pool, false, Some(&mock.url));
+    let sub = uuid::Uuid::new_v4();
+    let jwt = session_jwt(sub, None);
+    let (s, _) = call(&app, "GET", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, body) = call(&app, "DELETE", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        body,
+        serde_json::Value::Null,
+        "plain text, no upstream detail"
+    );
+    // The rows went first; the sign-in stays, so the user can retry.
+    let arg = sub.to_string();
+    assert_eq!(
+        ops_check::<i32>(&db.pool, "user_rows", &arg).await.unwrap(),
+        0
+    );
+
+    // The retry signs in again (an empty users row), deletes it and finds the
+    // Auth user gone or deletes it: both finish the job.
+    for (status, body) in [(404, not_found()), (200, serde_json::json!({}))] {
+        mock.answer(status, body);
+        let (s, _) = call(&app, "DELETE", "/v1/me", Some(&jwt), None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "auth admin answered {status}");
+        assert_eq!(
+            ops_check::<i32>(&db.pool, "user_rows", &arg).await.unwrap(),
+            0
+        );
+    }
+    // The failed call tried three times (an outage is retried), the retries once.
+    assert_eq!(mock.seen().len(), 5);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn delete_me_removes_a_row_recreated_while_it_ran() {
+    use crate::tests::mock_auth;
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let mock = mock_auth(200, serde_json::json!({})).await;
+    let app = app_full(&db.pool, false, Some(&mock.url));
+    let sub = uuid::Uuid::new_v4();
+    let jwt = session_jwt(sub, None);
+    let (s, _) = call(&app, "GET", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    // Another tab's request lands between the row delete and the Auth call
+    // and makes the users row again (get_or_create_user).
+    mock.run_before_answer(
+        &db.pool,
+        &format!("insert into users (email, supabase_user_id) values ('tab@example.com', '{sub}')"),
+    );
+    let (s, _) = call(&app, "DELETE", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let n: i64 = sqlx::query_scalar("select count(*) from users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "no row outlives the Auth user");
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn delete_me_without_supabase_auth_calls_no_admin_api() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    // Self-hosted: no Supabase auth configured, so no auth_admin.
+    let app = app(&db.pool);
+    let jwt = session_jwt(uuid::Uuid::new_v4(), None);
+    let (s, _) = call(&app, "GET", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "DELETE", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let n: i64 = sqlx::query_scalar("select count(*) from users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    db.drop_db().await;
 }

@@ -144,8 +144,8 @@ export default function DataPage() {
 
           <Section label="deletion">
             <p className="text-[13px] text-muted leading-relaxed max-w-lg">
-              Settings → danger zone deletes your account and all usage data permanently (GDPR
-              Art. 17). No soft delete, no retention window.
+              Settings → danger zone deletes your account, its sign-in, API keys and all usage
+              data permanently (GDPR Art. 17). No soft delete, no retention window.
             </p>
           </Section>
         </div>

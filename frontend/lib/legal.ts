@@ -26,7 +26,7 @@ export const site = {
 } as const;
 
 /** Last substantive edit of the legal texts (manually bumped). */
-export const lastUpdated = "2026-11-27";
+export const lastUpdated = "2026-12-10";
 
 export type Subprocessor = {
   name: string;
