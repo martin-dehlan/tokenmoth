@@ -23,6 +23,8 @@ const apiEnv = {
   DATABASE_URL: env.databaseUrl,
   SUPABASE_URL: env.supabaseUrl,
   SUPABASE_JWT_SECRET: env.jwtSecret,
+  // The local stack's throwaway secret key: DELETE /v1/me deletes the Auth user (#328).
+  SUPABASE_SECRET_KEY: env.secretKey,
   BIND_ADDR: new URL(env.apiUrl).host,
   POSTHOG_KEY: "",
   POSTHOG_HOST: "",

@@ -24,11 +24,15 @@ for (const account of Object.keys(ACCOUNTS) as Account[]) {
     const email = ACCOUNTS[account];
     // web-layers-ok: e2e setup on a non-production project, never app code
     await ensureUser(email);
+    // Fresh data every run: delete the account (its API data and, since #328,
+    // its Auth user), then create it again and seed it.
+    // web-layers-ok: e2e setup on a non-production project, never app code
+    const old = await mintSession(email);
+    expect((await api(old.accessToken, "DELETE", "/v1/me")).status).toBe(204);
+    // web-layers-ok: e2e setup on a non-production project, never app code
+    await ensureUser(email);
     // web-layers-ok: e2e setup on a non-production project, never app code
     const session = await mintSession(email);
-
-    // Fresh data every run: drop the account's API data, then seed it again.
-    expect([204, 404]).toContain((await api(session.accessToken, "DELETE", "/v1/me")).status);
     expect((await api(session.accessToken, "GET", "/v1/me")).status).toBe(200);
     const keyRes = await api(session.accessToken, "POST", "/v1/keys", { label: "e2e seed" });
     expect(keyRes.status).toBe(201);

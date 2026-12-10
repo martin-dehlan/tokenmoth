@@ -51,7 +51,7 @@ export default function DangerZone() {
       <div className="border-t border-hair pt-5">
         <h3 className="text-[12px] font-medium text-warn mb-1">Delete account</h3>
         <p className="text-[12px] text-muted mb-3">
-          Permanently deletes your account and all associated usage data (GDPR Art. 17). Type{" "}
+          Permanently deletes your account, its sign-in and all usage data (GDPR Art. 17). Type{" "}
           <span className="font-mono text-ink">DELETE</span> to confirm.
         </p>
         <div className="flex flex-wrap items-center gap-2">

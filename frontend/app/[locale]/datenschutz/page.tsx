@@ -106,8 +106,10 @@ function En() {
 
       <h2>5. Retention</h2>
       <p>
-        We store account and usage data for as long as your account exists. After account deletion the
-        associated data is deleted; statutory retention obligations (e.g. tax law for invoices) remain
+        We store account and usage data for as long as your account exists. Deleting your account in
+        settings removes, at once and for good: your sign-in account (email address, user ID and
+        linked OAuth login), your API keys and all usage data. Signing in again later starts a new,
+        empty account. Statutory retention obligations (e.g. tax law for invoices) remain
         unaffected. Specific retention periods: usage data is kept until you delete your account;
         server logs are deleted after 14 days; invoice data is retained for 10 years under statutory
         tax law (§ 147 AO, § 14b UStG).
@@ -198,9 +200,11 @@ function De() {
 
       <h2>5. Speicherdauer</h2>
       <p>
-        Account- und Nutzungsdaten speichern wir, solange dein Konto besteht. Nach Löschung des
-        Kontos werden die zugehörigen Daten gelöscht; gesetzliche Aufbewahrungsfristen (z. B.
-        steuerrechtlich für Rechnungen) bleiben unberührt. Konkrete Löschfristen: Nutzungsdaten bis
+        Account- und Nutzungsdaten speichern wir, solange dein Konto besteht. Löschst du dein Konto
+        in den Einstellungen, werden sofort und endgültig gelöscht: dein Anmeldekonto (E-Mail-Adresse,
+        Nutzer-ID und verknüpfter OAuth-Login), deine API-Schlüssel und alle Nutzungsdaten. Meldest
+        du dich später erneut an, entsteht ein neues, leeres Konto. Gesetzliche Aufbewahrungsfristen
+        (z. B. steuerrechtlich für Rechnungen) bleiben unberührt. Konkrete Löschfristen: Nutzungsdaten bis
         zur Kontolöschung, Server-Logs nach 14 Tagen, Rechnungsdaten 10 Jahre (§ 147 AO, § 14b UStG).
       </p>
 
