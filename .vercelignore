@@ -9,6 +9,12 @@
 /frontend/.next
 /frontend/.env*
 /frontend/tsconfig.tsbuildinfo
+# local test output and saved test sessions (git-ignored; the CLI reads only this file)
+/frontend/e2e/.auth
+/frontend/e2e/supabase/.branches
+/frontend/e2e/supabase/.temp
+/frontend/playwright-report
+/frontend/test-results
 # key files inside frontend/ (templates/secrets/vercelignore.txt); root files never upload
 /frontend/**/*.pem
 /frontend/**/*.key
