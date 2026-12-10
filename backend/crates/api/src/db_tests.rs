@@ -11,6 +11,7 @@
 use super::*;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgConnectOptions;
+use sqlx::AssertSqlSafe;
 use std::borrow::Cow;
 use std::str::FromStr;
 
@@ -28,9 +29,9 @@ pub(crate) struct TestDb {
 impl TestDb {
     pub async fn drop_db(self) {
         self.pool.close().await;
-        let _ = sqlx::query(&format!("drop database if exists \"{}\"", self.name))
-            .execute(&self.admin)
-            .await;
+        // `name` is generated in `empty_db`, never input.
+        let sql = format!("drop database if exists \"{}\"", self.name);
+        let _ = sqlx::query(AssertSqlSafe(sql)).execute(&self.admin).await;
     }
 }
 
@@ -50,13 +51,15 @@ pub(crate) async fn empty_db() -> Option<TestDb> {
         .await
         .expect("connect to test server");
     let name = format!("tm_test_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("create database \"{name}\""))
+    sqlx::query(AssertSqlSafe(format!("create database \"{name}\"")))
         .execute(&admin)
         .await
         .expect("create test database");
+    // Statement cache off, as in `build_app`.
+    let opts = admin_opts.database(&name).statement_cache_capacity(0);
     let pool = PgPoolOptions::new()
         .max_connections(4)
-        .connect_with(admin_opts.database(&name))
+        .connect_with(opts)
         .await
         .expect("connect to test database");
     Some(TestDb { pool, admin, name })

@@ -130,9 +130,9 @@ fn init_tracing() {
         .init();
 }
 
-/// Build the fully-wired router. DB pool has the prepared-statement cache OFF so
-/// it also works behind Supabase's poolers (pgBouncer). Runs migrations +
-/// optional bootstrap.
+/// Build the fully-wired router. DB pool has the prepared-statement cache OFF for
+/// Supabase's session pooler (`:5432`); transaction mode is not supported. Runs
+/// migrations + optional bootstrap.
 async fn build_app() -> anyhow::Result<Router> {
     use sqlx::postgres::PgConnectOptions;
     use std::str::FromStr;
