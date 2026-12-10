@@ -52,7 +52,7 @@ struct AuthAdmin {
 enum AuthAdminError {
     Unreachable(String),
     Status(u16),
-    BadUrl,
+    BadConfig,
 }
 
 impl AuthAdminError {
@@ -62,7 +62,7 @@ impl AuthAdminError {
         match self {
             AuthAdminError::Unreachable(_) => true,
             AuthAdminError::Status(s) => *s >= 500 || *s == 429,
-            AuthAdminError::BadUrl => false,
+            AuthAdminError::BadConfig => false,
         }
     }
 }
@@ -75,7 +75,10 @@ impl std::fmt::Display for AuthAdminError {
         match self {
             AuthAdminError::Unreachable(e) => write!(f, "auth admin API unreachable: {e}"),
             AuthAdminError::Status(s) => write!(f, "auth admin API answered {s}"),
-            AuthAdminError::BadUrl => write!(f, "SUPABASE_URL is not a valid URL"),
+            AuthAdminError::BadConfig => write!(
+                f,
+                "SUPABASE_URL or SUPABASE_SECRET_KEY cannot form a request"
+            ),
         }
     }
 }
@@ -166,11 +169,12 @@ impl AuthAdmin {
     }
 }
 
-/// A request that never got an answer. A URL reqwest cannot even build from
-/// (`SUPABASE_URL` without a scheme) is a config error, not an outage.
+/// A request that never got an answer. One reqwest cannot even build
+/// (`SUPABASE_URL` without a scheme, a key with a line break inside) is a
+/// config error, not an outage.
 fn send_error(e: reqwest::Error) -> AuthAdminError {
     if e.is_builder() {
-        AuthAdminError::BadUrl
+        AuthAdminError::BadConfig
     } else {
         AuthAdminError::Unreachable(e.without_url().to_string())
     }
@@ -359,7 +363,7 @@ async fn build_app() -> anyhow::Result<Router> {
             }
             Err(e) => {
                 return Err(anyhow::anyhow!(
-                    "check SUPABASE_URL and SUPABASE_SECRET_KEY, the Auth admin API refused: {e}"
+                    "check SUPABASE_URL and SUPABASE_SECRET_KEY: {e}"
                 ))
             }
         }
@@ -3179,7 +3183,7 @@ mod tests {
         // A SUPABASE_URL without a scheme is a config error, not an outage.
         let typo = AuthAdmin::new("x.supabase.co", MOCK_KEY);
         let e = typo.probe().await.unwrap_err();
-        assert!(matches!(e, AuthAdminError::BadUrl), "{e}");
+        assert!(matches!(e, AuthAdminError::BadConfig), "{e}");
         assert!(!e.transient());
     }
 }

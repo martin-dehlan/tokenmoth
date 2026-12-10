@@ -198,9 +198,10 @@ seen as `true` proves nothing (wrong hash or project).
   - It needs `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (the project's secret key,
     `sb_secret_...`, or the legacy `service_role` key) in the API's env. The key bypasses
     RLS: Render and the local `.env` only, never Vercel or a `NEXT_PUBLIC_` name.
-  - At startup the API looks up a user id that never exists; a missing or refused key
-    stops the start (`check SUPABASE_URL and SUPABASE_SECRET_KEY …` or `… must be set …` in the
-    log), and Render keeps the previous instance serving. Set the key on Render before
+  - At startup the API looks up a user id that never exists; a missing or refused key,
+    or a `SUPABASE_URL` that is not a URL, stops the start (`check SUPABASE_URL and
+    SUPABASE_SECRET_KEY: …` or `… must be set …` in the log), and Render keeps the
+    previous instance serving. Set the key on Render before
     deploying a version that needs it. A Supabase outage at startup only logs a warning.
   - The API tries the Auth delete three times. When it still fails after the rows are
     gone, the API answers 502, logs `sign-in user not deleted` with the `auth_user` id,
