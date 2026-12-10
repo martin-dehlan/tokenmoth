@@ -2595,28 +2595,36 @@ mod tests {
         encode(&Header::new(alg), claims, &key).unwrap()
     }
 
-    /// A fresh P-256 key: the signing half, and the public half the way
-    /// `load_jwks` gets it (JWKS JSON, then `DecodingKey::from_jwk`).
-    fn es256_key(
-        kid: &str,
-    ) -> (
+    type EcKeys = (
         jsonwebtoken::EncodingKey,
         (String, jsonwebtoken::DecodingKey),
-    ) {
-        use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+    );
+
+    /// A fresh EC key for `alg`: the signing half, and the public half the way
+    /// `load_jwks` gets it (JWKS JSON, then `DecodingKey::from_jwk`).
+    fn ec_key(alg: jsonwebtoken::Algorithm, kid: &str) -> EcKeys {
+        use aws_lc_rs::signature::{
+            EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING,
+        };
         use jsonwebtoken::jwk::{Jwk, JwkSet};
-        let der = EcdsaKeyPair::generate_pkcs8(
-            &ECDSA_P256_SHA256_FIXED_SIGNING,
-            &aws_lc_rs::rand::SystemRandom::new(),
-        )
-        .unwrap();
+        let curve = match alg {
+            jsonwebtoken::Algorithm::ES256 => &ECDSA_P256_SHA256_FIXED_SIGNING,
+            jsonwebtoken::Algorithm::ES384 => &ECDSA_P384_SHA384_FIXED_SIGNING,
+            _ => panic!("not an EC algorithm: {alg:?}"),
+        };
+        let der =
+            EcdsaKeyPair::generate_pkcs8(curve, &aws_lc_rs::rand::SystemRandom::new()).unwrap();
         let signing = jsonwebtoken::EncodingKey::from_ec_der(der.as_ref());
-        let mut jwk = Jwk::from_encoding_key(&signing, jsonwebtoken::Algorithm::ES256).unwrap();
+        let mut jwk = Jwk::from_encoding_key(&signing, alg).unwrap();
         jwk.common.key_id = Some(kid.to_string());
         let json = serde_json::to_string(&JwkSet { keys: vec![jwk] }).unwrap();
         let set: JwkSet = serde_json::from_str(&json).unwrap();
         let public = jsonwebtoken::DecodingKey::from_jwk(&set.keys[0]).unwrap();
         (signing, (kid.to_string(), public))
+    }
+
+    fn es256_key(kid: &str) -> EcKeys {
+        ec_key(jsonwebtoken::Algorithm::ES256, kid)
     }
 
     fn es_token(
@@ -2710,6 +2718,18 @@ mod tests {
                 ErrorKind::InvalidAlgorithm
             ));
         }
+        let (signing384, public384) = ec_key(Algorithm::ES384, "k384");
+        let mut header = jsonwebtoken::Header::new(Algorithm::ES384);
+        header.kid = Some("k384".to_string());
+        let es384 = jsonwebtoken::encode(&header, &claims, &signing384).unwrap();
+        // The token and its key are fine: the library alone accepts them.
+        let mut v = jsonwebtoken::Validation::new(Algorithm::ES384);
+        v.set_audience(&["authenticated"]);
+        assert!(jsonwebtoken::decode::<SupabaseClaims>(&es384, &public384.1, &v).is_ok());
+        assert!(matches!(
+            jwt_error(&es384, &[public384], None),
+            ErrorKind::InvalidAlgorithm
+        ));
         // A key of the set that is not an EC key does not verify ES256.
         let hmac = jsonwebtoken::DecodingKey::from_secret(JWT_SECRET.as_bytes()).unwrap();
         assert!(matches!(
