@@ -1150,3 +1150,177 @@ async fn rejected_jwt_body_has_no_library_text() {
         assert_eq!(&body[..], b"invalid token", "{case}");
     }
 }
+
+// ---- Deletion check (0017, #304): ops checks a session runs through ops-read ----
+
+/// Run one ops check the way the ops-read function does: read only, as ops_read.
+async fn ops_check<T>(pool: &PgPool, name: &str, arg: &str) -> Result<T, sqlx::Error>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
+{
+    let mut tx = pool.begin().await?;
+    sqlx::query("set transaction read only")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("set local role ops_read")
+        .execute(&mut *tx)
+        .await?;
+    // `name` is a fixed literal of the calling test, never input.
+    let sql = format!("select ops.{name}($1::text)");
+    let v = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(arg)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.rollback().await?;
+    Ok(v)
+}
+
+#[tokio::test]
+async fn ops_checks_are_executable_by_ops_read_only() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    // grantee 0 = PUBLIC in an ACL entry.
+    let (public_grants, ops_read_grants): (i64, i64) = sqlx::query_as(
+        "select count(*) filter (where a.grantee = 0),
+                count(*) filter (where a.grantee = 'ops_read'::regrole and a.privilege_type = 'EXECUTE')
+         from pg_proc p, aclexplode(p.proacl) a
+         where p.pronamespace = 'ops'::regnamespace",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(public_grants, 0, "no ops function is executable by PUBLIC");
+    assert_eq!(ops_read_grants, 2, "ops_read may run both checks");
+    let rolcanlogin: bool =
+        sqlx::query_scalar("select rolcanlogin from pg_roles where rolname = 'ops_read'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(!rolcanlogin, "ops_read is nologin");
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn ops_user_rows_counts_an_accounts_rows_until_it_is_deleted() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let app = app(&db.pool);
+    let sub = uuid::Uuid::new_v4();
+    let jwt = session_jwt(sub, None);
+    let (s, _) = call(&app, "GET", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let user: uuid::Uuid = sqlx::query_scalar("select id from users where supabase_user_id = $1")
+        .bind(sub)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    alias(&db.pool, user, "a", "g").await;
+    alias(&db.pool, user, "b", "g").await;
+    // Another account's rows never count.
+    let other = session_jwt(uuid::Uuid::new_v4(), None);
+    let (s, _) = call(&app, "GET", "/v1/me", Some(&other), None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    let arg = sub.to_string();
+    let before: i32 = ops_check(&db.pool, "user_rows", &arg).await.unwrap();
+    assert_eq!(before, 3, "the users row and two repo_aliases rows");
+
+    let (s, _) = call(&app, "DELETE", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let after: i32 = ops_check(&db.pool, "user_rows", &arg).await.unwrap();
+    assert_eq!(after, 0);
+
+    let bad = ops_check::<i32>(&db.pool, "user_rows", &arg.to_uppercase()).await;
+    let err = bad.unwrap_err().into_database_error().unwrap();
+    let code = err.code();
+    assert_eq!(code.as_deref(), Some("22023"), "upper-case uuid refused");
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn ops_account_exists_matches_the_trimmed_lower_case_email_hash() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    for q in [
+        "create schema if not exists auth",
+        "create table auth.users (id uuid primary key, email text)",
+        "insert into auth.users values (gen_random_uuid(), ' Moth@Example.com ')",
+    ] {
+        sqlx::query(q).execute(&db.pool).await.unwrap();
+    }
+    let hash = hex_lower(&Sha256::digest(b"moth@example.com"));
+    let found: bool = ops_check(&db.pool, "account_exists", &hash).await.unwrap();
+    assert!(found);
+    let none = hex_lower(&Sha256::digest(b"other@example.com"));
+    let found: bool = ops_check(&db.pool, "account_exists", &none).await.unwrap();
+    assert!(!found);
+
+    sqlx::query("delete from auth.users")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let found: bool = ops_check(&db.pool, "account_exists", &hash).await.unwrap();
+    assert!(!found, "gone after the auth user is deleted");
+
+    let bad = ops_check::<bool>(&db.pool, "account_exists", "moth@example.com").await;
+    let err = bad.unwrap_err().into_database_error().unwrap();
+    let code = err.code();
+    assert_eq!(code.as_deref(), Some("22023"), "a raw address is refused");
+    db.drop_db().await;
+}
+
+/// A self-hosted server may run the migrations as a role that is not named
+/// postgres and cannot create roles: 0017 must still apply, so the API starts.
+#[tokio::test]
+async fn migrations_apply_as_an_owner_that_cannot_create_roles() {
+    let Some(db) = empty_db().await else {
+        return;
+    };
+    // Generated here, never input.
+    let owner = format!("tm_owner_{}", uuid::Uuid::new_v4().simple());
+    for q in [
+        format!("create role \"{owner}\" nologin nocreaterole"),
+        // A test server whose admin is not a superuser (Supabase) needs this for `set role`.
+        format!("grant \"{owner}\" to current_user"),
+        format!("grant create on database \"{}\" to \"{owner}\"", db.name),
+        format!("grant all on schema public to \"{owner}\""),
+    ] {
+        sqlx::query(AssertSqlSafe(q))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let set_role = format!("set role \"{owner}\"");
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let q = set_role.clone();
+            Box::pin(async move {
+                sqlx::query(AssertSqlSafe(q)).execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(db.pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    MIGRATOR
+        .run(&pool)
+        .await
+        .expect("migrations apply as a role without CREATEROLE");
+    let ops_owner: String = sqlx::query_scalar(
+        "select pg_get_userbyid(proowner)::text from pg_proc where proname = 'user_rows'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ops_owner, owner);
+    pool.close().await;
+    let admin = db.admin.clone();
+    db.drop_db().await;
+    let _ = sqlx::query(AssertSqlSafe(format!("drop role if exists \"{owner}\"")))
+        .execute(&admin)
+        .await;
+}

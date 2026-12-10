@@ -1,0 +1,7 @@
+# Supabase CLI config, edge functions only. The schema lives in backend/migrations (run by the
+# API on start), and auth settings are set in the dashboard (docs/RUNBOOK.md).
+
+# ops-read: called by scripts/ops_read.sh with its own key (x-ops-key), not a user JWT; the
+# function checks the key itself (supabase/functions/ops-read/index.ts).
+[functions.ops-read]
+verify_jwt = false

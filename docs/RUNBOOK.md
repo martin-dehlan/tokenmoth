@@ -14,6 +14,7 @@ auto-deploys.
 |---|---|---|
 | Schema + data | Supabase Postgres (eu-west-1) | migrations run on API start · `scripts/db-dump.sh` / `db-restore.sh` |
 | Auth | Supabase Auth (Google, GitHub) | re-create providers + URL config by hand |
+| `ops-read` edge function | Supabase Edge Functions | `supabase functions deploy` (see *Ops read*) |
 | API | Render web service (Frankfurt), Docker image from GHCR | `scripts/deploy-api.sh` |
 | Dashboard + `get.` host | Vercel (Hobby) | `scripts/deploy-web.sh` |
 | CLI binaries | GitHub Releases (`cli-v<version>`) | `.github/workflows/release.yml` |
@@ -81,6 +82,36 @@ It runs `vercel deploy --prod --archive=tgz` from the repo root. `.vercelignore`
 the upload to `frontend/`, and `--archive=tgz` keeps it to one file. Without that, the
 Hobby plan's 5000-files-per-day upload cap runs out fast. The script masks tokens in
 the CLI output.
+
+### Ops read (edge function)
+
+`supabase/functions/ops-read` answers fixed, read-only checks for a session, so nobody
+needs the database password or a view on `auth` to verify something on prod. Today the
+checks are `account_exists` (an e-mail's sha256) and `user_rows` (a Supabase auth user
+id), defined in `backend/migrations/0017_deletion_check.sql` and run as the `nologin`
+role `ops_read`. Sessions call it only through `scripts/ops_read.sh`.
+
+Set up once, and again when moving projects:
+
+1. Add to `.env.tools`: `OPS_READ_URL=https://<project ref>.supabase.co/functions/v1/ops-read`
+   and `OPS_READ_KEY=` the output of `openssl rand -hex 32` (unquoted).
+2. Hand the key to the function and deploy it:
+   ```sh
+   (set -a; . ./.env.tools; set +a
+    supabase secrets set --project-ref <project ref> --env-file <(grep '^OPS_READ_KEY=' .env.tools)
+    supabase functions deploy ops-read --project-ref <project ref>)
+   ```
+3. Read it back: `bash scripts/ops_read.sh --check user_rows 00000000-0000-0000-0000-000000000000`
+   returns `{"check":"user_rows","result":0}`, not `401`.
+4. Allow the script once in `.claude/settings.json` (`"allow": ["Bash(bash scripts/ops_read.sh *)"]`,
+   `"deny": ["Edit(scripts/ops_read.sh)", "Write(scripts/ops_read.sh)"]`).
+
+Rotating the key is steps 1 to 3 with a new value. The migration must be live (API
+deployed) before a check returns anything other than `query failed`.
+
+To verify an account deletion, run both checks before and after it: `account_exists`
+goes from `true` to `false`, `user_rows` from more than 0 to 0. A `false` that was never
+seen as `true` proves nothing (wrong hash or project).
 
 ### CLI release
 
