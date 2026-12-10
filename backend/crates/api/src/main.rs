@@ -1999,12 +1999,14 @@ async fn auth_supabase_user(
     let claims = decode_supabase_jwt(&token, &st.jwks, secret.as_deref())
         .map_err(|e| {
             // The library's reason goes to the logs only, never into the body.
+            // Logged with Debug: it can quote the unverified token, and Debug
+            // escapes newlines, so a caller cannot forge log lines.
             // A token without a dot is no JWT but a CLI api key on its way
             // through `auth_any`: expected there, so not a warning.
             if token.contains('.') {
-                tracing::warn!(error = %e, "JWT rejected");
+                tracing::warn!(error = ?e, "JWT rejected");
             } else {
-                tracing::debug!(error = %e, "bearer token is not a JWT");
+                tracing::debug!(error = ?e, "bearer token is not a JWT");
             }
             (StatusCode::UNAUTHORIZED, "invalid token".to_string())
         })?;
