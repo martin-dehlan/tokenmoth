@@ -1997,7 +1997,17 @@ async fn auth_supabase_user(
     let secret = std::env::var("SUPABASE_JWT_SECRET").ok().filter(|s| !s.is_empty());
 
     let claims = decode_supabase_jwt(&token, &st.jwks, secret.as_deref())
-        .map_err(|e| (StatusCode::UNAUTHORIZED, format!("invalid token: {e}")))?;
+        .map_err(|e| {
+            // The library's reason goes to the logs only, never into the body.
+            // A token without a dot is no JWT but a CLI api key on its way
+            // through `auth_any`: expected there, so not a warning.
+            if token.contains('.') {
+                tracing::warn!(error = %e, "JWT rejected");
+            } else {
+                tracing::debug!(error = %e, "bearer token is not a JWT");
+            }
+            (StatusCode::UNAUTHORIZED, "invalid token".to_string())
+        })?;
 
     let supa_uid = uuid::Uuid::parse_str(&claims.sub)
         .map_err(|_| (StatusCode::UNAUTHORIZED, "bad subject".to_string()))?;

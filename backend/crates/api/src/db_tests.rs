@@ -1085,3 +1085,65 @@ async fn session_check_db_error_is_500_not_401() {
     }
     db.drop_db().await;
 }
+
+// ---- #287: a rejected JWT answers with fixed text ---------------------------
+
+#[tokio::test]
+async fn rejected_jwt_body_has_no_library_text() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use tower::ServiceExt;
+
+    // The token is refused before any query, so the pool never connects and
+    // this test runs without a test server.
+    let pool = PgPoolOptions::new()
+        .connect_lazy("postgres://unused@localhost/unused")
+        .unwrap();
+    let app = app(&pool);
+    let jwt = |alg: Algorithm, aud: &str, exp: u64, secret: &str| {
+        let claims = serde_json::json!({
+            "sub": uuid::Uuid::new_v4().to_string(),
+            "aud": aud,
+            "exp": exp,
+        });
+        encode(
+            &Header::new(alg),
+            &claims,
+            &EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap()
+    };
+    let far = 9_999_999_999u64;
+
+    for (case, token) in [
+        (
+            "expired",
+            jwt(Algorithm::HS256, "authenticated", 1, TEST_JWT_SECRET),
+        ),
+        (
+            "wrong signature",
+            jwt(Algorithm::HS256, "authenticated", far, "other-secret"),
+        ),
+        (
+            "wrong audience",
+            jwt(Algorithm::HS256, "anon", far, TEST_JWT_SECRET),
+        ),
+        (
+            "unsupported algorithm",
+            jwt(Algorithm::HS384, "authenticated", far, TEST_JWT_SECRET),
+        ),
+        ("malformed JWT", "not.a.jwt".to_string()),
+        ("not a JWT", "garbage".to_string()),
+    ] {
+        let req = axum::http::Request::builder()
+            .uri("/v1/me")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{case}");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"invalid token", "{case}");
+    }
+}
