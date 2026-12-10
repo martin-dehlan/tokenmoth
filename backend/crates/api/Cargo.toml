@@ -29,10 +29,13 @@ uuid = { version = "1", features = ["v4", "serde"] }
 tower-http = { version = "0.7", features = ["trace", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-jsonwebtoken = "9"
+# aws_lc_rs, not rust_crypto: the latter would compile the `rsa` crate in.
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 sha2 = "0.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 
 [dev-dependencies]
+# Only to generate ES256 keys in tests; the same crate jsonwebtoken uses.
+aws-lc-rs = "1"
 tower = { version = "0.5", features = ["util"] }

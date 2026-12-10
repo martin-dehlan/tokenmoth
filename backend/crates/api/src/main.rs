@@ -2232,7 +2232,7 @@ fn decode_supabase_jwt(
         }
         Algorithm::HS256 => {
             let secret = secret.ok_or(ErrorKind::InvalidKeyFormat)?;
-            let key = DecodingKey::from_secret(secret.as_bytes());
+            let key = DecodingKey::from_secret(secret.as_bytes())?;
             let mut v = Validation::new(Algorithm::HS256);
             v.set_audience(&["authenticated"]);
             decode::<SupabaseClaims>(token, &key, &v)?.claims
@@ -2563,26 +2563,180 @@ mod tests {
         assert_eq!(csv_field(""), "");
     }
 
-    #[test]
-    fn supabase_jwt_validates_and_rejects_wrong_secret() {
-        use jsonwebtoken::{encode, EncodingKey, Header};
-        let secret = "test-jwt-secret";
-        let claims = serde_json::json!({
-            "sub": "11111111-2222-3333-4444-555555555555",
+    // ---- decode_supabase_jwt: both schemes, each with the same cases ---------
+
+    const JWT_SECRET: &str = "test-jwt-secret";
+    const JWT_SUB: &str = "11111111-2222-3333-4444-555555555555";
+    const FAR: u64 = 9_999_999_999;
+
+    fn jwt_claims(aud: &str, exp: u64) -> serde_json::Value {
+        serde_json::json!({
+            "sub": JWT_SUB,
             "email": "dev@example.com",
-            "aud": "authenticated",
-            "exp": 9_999_999_999u64,
-        });
-        let token = encode(
-            &Header::new(jsonwebtoken::Algorithm::HS256),
-            &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            "aud": aud,
+            "exp": exp,
+        })
+    }
+
+    fn jwt_error(
+        token: &str,
+        jwks: &[(String, jsonwebtoken::DecodingKey)],
+        secret: Option<&str>,
+    ) -> jsonwebtoken::errors::ErrorKind {
+        match decode_supabase_jwt(token, jwks, secret) {
+            Ok(_) => panic!("token was accepted"),
+            Err(e) => e.into_kind(),
+        }
+    }
+
+    fn hs_token(alg: jsonwebtoken::Algorithm, claims: &serde_json::Value, secret: &str) -> String {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+        let key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
+        encode(&Header::new(alg), claims, &key).unwrap()
+    }
+
+    /// A fresh P-256 key: the signing half, and the public half the way
+    /// `load_jwks` gets it (JWKS JSON, then `DecodingKey::from_jwk`).
+    fn es256_key(
+        kid: &str,
+    ) -> (
+        jsonwebtoken::EncodingKey,
+        (String, jsonwebtoken::DecodingKey),
+    ) {
+        use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+        use jsonwebtoken::jwk::{Jwk, JwkSet};
+        let der = EcdsaKeyPair::generate_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &aws_lc_rs::rand::SystemRandom::new(),
         )
         .unwrap();
+        let signing = jsonwebtoken::EncodingKey::from_ec_der(der.as_ref());
+        let mut jwk = Jwk::from_encoding_key(&signing, jsonwebtoken::Algorithm::ES256).unwrap();
+        jwk.common.key_id = Some(kid.to_string());
+        let json = serde_json::to_string(&JwkSet { keys: vec![jwk] }).unwrap();
+        let set: JwkSet = serde_json::from_str(&json).unwrap();
+        let public = jsonwebtoken::DecodingKey::from_jwk(&set.keys[0]).unwrap();
+        (signing, (kid.to_string(), public))
+    }
 
-        let ok = decode_supabase_jwt(&token, &[], Some(secret)).unwrap();
+    fn es_token(
+        kid: Option<&str>,
+        claims: &serde_json::Value,
+        key: &jsonwebtoken::EncodingKey,
+    ) -> String {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+        header.kid = kid.map(str::to_string);
+        jsonwebtoken::encode(&header, claims, key).unwrap()
+    }
+
+    #[test]
+    fn hs256_jwt_valid_expired_wrong_signature_wrong_audience() {
+        use jsonwebtoken::{errors::ErrorKind, Algorithm::HS256};
+        let good = hs_token(HS256, &jwt_claims("authenticated", FAR), JWT_SECRET);
+
+        let ok = decode_supabase_jwt(&good, &[], Some(JWT_SECRET)).unwrap();
         assert_eq!(ok.email.as_deref(), Some("dev@example.com"));
-        assert_eq!(ok.sub, "11111111-2222-3333-4444-555555555555");
-        assert!(decode_supabase_jwt(&token, &[], Some("wrong-secret")).is_err());
+        assert_eq!(ok.sub, JWT_SUB);
+
+        let expired = hs_token(HS256, &jwt_claims("authenticated", 1), JWT_SECRET);
+        assert!(matches!(
+            jwt_error(&expired, &[], Some(JWT_SECRET)),
+            ErrorKind::ExpiredSignature
+        ));
+        assert!(matches!(
+            jwt_error(&good, &[], Some("wrong-secret")),
+            ErrorKind::InvalidSignature
+        ));
+        let anon = hs_token(HS256, &jwt_claims("anon", FAR), JWT_SECRET);
+        assert!(matches!(
+            jwt_error(&anon, &[], Some(JWT_SECRET)),
+            ErrorKind::InvalidAudience
+        ));
+        // No secret configured: HS256 is off. An empty one never becomes a key.
+        for secret in [None, Some("")] {
+            assert!(matches!(
+                jwt_error(&good, &[], secret),
+                ErrorKind::InvalidKeyFormat
+            ));
+        }
+    }
+
+    #[test]
+    fn es256_jwt_valid_expired_wrong_signature_wrong_audience() {
+        use jsonwebtoken::errors::ErrorKind;
+        let (signing, public) = es256_key("k1");
+        let (other_signing, _) = es256_key("k1");
+        let jwks = [public];
+        let claims = jwt_claims("authenticated", FAR);
+
+        let ok = decode_supabase_jwt(&es_token(Some("k1"), &claims, &signing), &jwks, None);
+        assert_eq!(ok.unwrap().sub, JWT_SUB);
+
+        let expired = es_token(Some("k1"), &jwt_claims("authenticated", 1), &signing);
+        assert!(matches!(
+            jwt_error(&expired, &jwks, None),
+            ErrorKind::ExpiredSignature
+        ));
+        let forged = es_token(Some("k1"), &claims, &other_signing);
+        assert!(matches!(
+            jwt_error(&forged, &jwks, None),
+            ErrorKind::InvalidSignature
+        ));
+        let anon = es_token(Some("k1"), &jwt_claims("anon", FAR), &signing);
+        assert!(matches!(
+            jwt_error(&anon, &jwks, None),
+            ErrorKind::InvalidAudience
+        ));
+        // The `kid` has to name a key of the set.
+        for kid in [None, Some("k2")] {
+            assert!(matches!(
+                jwt_error(&es_token(kid, &claims, &signing), &jwks, None),
+                ErrorKind::InvalidKeyFormat
+            ));
+        }
+    }
+
+    #[test]
+    fn jwt_with_wrong_algorithm_is_rejected() {
+        use jsonwebtoken::{errors::ErrorKind, Algorithm};
+        let (signing, public) = es256_key("k1");
+        let jwks = [public];
+        let claims = jwt_claims("authenticated", FAR);
+
+        // Correctly signed, but not with an algorithm the API accepts.
+        for alg in [Algorithm::HS384, Algorithm::HS512] {
+            assert!(matches!(
+                jwt_error(&hs_token(alg, &claims, JWT_SECRET), &jwks, Some(JWT_SECRET)),
+                ErrorKind::InvalidAlgorithm
+            ));
+        }
+        // A key of the set that is not an EC key does not verify ES256.
+        let hmac = jsonwebtoken::DecodingKey::from_secret(JWT_SECRET.as_bytes()).unwrap();
+        assert!(matches!(
+            jwt_error(
+                &es_token(Some("k1"), &claims, &signing),
+                &[("k1".to_string(), hmac)],
+                None
+            ),
+            ErrorKind::InvalidKeyFormat
+        ));
+        // The header's algorithm swapped after signing, in both directions.
+        let swap = |token: &str, header: &str| {
+            let (_, rest) = token.split_once('.').unwrap();
+            format!("{header}.{rest}")
+        };
+        let es = es_token(Some("k1"), &claims, &signing);
+        let hs = hs_token(Algorithm::HS256, &claims, JWT_SECRET);
+        let es_header = es.split_once('.').unwrap().0;
+        let hs_header = hs.split_once('.').unwrap().0;
+        for token in [swap(&es, hs_header), swap(&hs, es_header)] {
+            assert!(matches!(
+                jwt_error(&token, &jwks, Some(JWT_SECRET)),
+                ErrorKind::InvalidSignature
+            ));
+        }
+        // {"alg":"none","typ":"JWT"} is not an algorithm the library knows.
+        let none = swap(&hs, "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0");
+        assert!(decode_supabase_jwt(&none, &jwks, Some(JWT_SECRET)).is_err());
     }
 }

@@ -254,7 +254,7 @@ pub(crate) fn web_jwt(email: &str) -> String {
     encode(
         &Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()).unwrap(),
     )
     .unwrap()
 }
@@ -968,7 +968,7 @@ fn session_jwt(sub: uuid::Uuid, sid: Option<serde_json::Value>) -> String {
     encode(
         &Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes()).unwrap(),
     )
     .unwrap()
 }
@@ -1108,7 +1108,7 @@ async fn rejected_jwt_body_has_no_library_text() {
         encode(
             &Header::new(alg),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap()
     };
