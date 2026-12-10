@@ -4,9 +4,9 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use sha2::{Digest, Sha256};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -205,8 +205,14 @@ fn router(state: AppState) -> Router {
         .route("/v1/telemetry", post(ingest))
         .route("/v1/repos", get(list_repos))
         .route("/v1/repos/:name/series", get(repo_series))
-        .route("/v1/repo-groups", get(list_repo_groups).post(create_repo_group))
-        .route("/v1/repo-groups/:group", axum::routing::delete(delete_repo_group))
+        .route(
+            "/v1/repo-groups",
+            get(list_repo_groups).post(create_repo_group),
+        )
+        .route(
+            "/v1/repo-groups/:group",
+            axum::routing::delete(delete_repo_group),
+        )
         .route("/v1/series", get(account_series))
         .route("/v1/dashboard", get(dashboard))
         .route("/v1/sessions", get(list_sessions))
@@ -280,7 +286,10 @@ async fn ingest(
     let key = bearer(&headers).unwrap_or_default();
     let bucket = if key.is_empty() { "anon" } else { key.as_str() };
     if !st.rate.check(bucket, Instant::now()) {
-        return Err((StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded".to_string()));
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate limit exceeded".to_string(),
+        ));
     }
 
     // Auth via Authorization: Bearer <key> — never via query string (audit finding 3).
@@ -291,7 +300,10 @@ async fn ingest(
     // across users (session_id is unique table-wide), so reject it like empty.
     let sid = t.session_id.trim();
     if sid.is_empty() || sid == "unknown" {
-        return Err((StatusCode::BAD_REQUEST, "session_id is required".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "session_id is required".to_string(),
+        ));
     }
     if t.input_tokens < 0
         || t.output_tokens < 0
@@ -302,7 +314,10 @@ async fn ingest(
         || t.turn_count < 0
         || t.model_usage.values().any(|v| v.iter().any(|&n| n < 0))
     {
-        return Err((StatusCode::BAD_REQUEST, "token counts must be non-negative".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "token counts must be non-negative".to_string(),
+        ));
     }
 
     // Sanitize the client-provided repo (defense in depth, #217): coerce paths
@@ -415,8 +430,8 @@ fn posthog_capture(distinct_id: String, event: &'static str, properties: serde_j
         Ok(k) if !k.is_empty() => k,
         _ => return,
     };
-    let host = std::env::var("POSTHOG_HOST")
-        .unwrap_or_else(|_| "https://eu.i.posthog.com".to_string());
+    let host =
+        std::env::var("POSTHOG_HOST").unwrap_or_else(|_| "https://eu.i.posthog.com".to_string());
     tokio::spawn(async move {
         let body = serde_json::json!({
             "api_key": key,
@@ -475,11 +490,22 @@ fn price_for(model: Option<&str>) -> ModelPrice {
     } else {
         (5.0, 25.0) // opus / unknown fallback
     };
-    ModelPrice { input, output, cache_read: input * 0.10, cache_write: input * 1.25 }
+    ModelPrice {
+        input,
+        output,
+        cache_read: input * 0.10,
+        cache_write: input * 1.25,
+    }
 }
 
 /// API-equivalent cost for one model's token totals (not rounded — sum first).
-fn cost_for(model: Option<&str>, input: i64, output: i64, cache_read: i64, cache_creation: i64) -> f64 {
+fn cost_for(
+    model: Option<&str>,
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_creation: i64,
+) -> f64 {
     let p = price_for(model);
     (input as f64 * p.input
         + output as f64 * p.output
@@ -539,8 +565,10 @@ async fn list_repos(
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
 
     let since_label = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff = parse_since(&since_label)
-        .ok_or((StatusCode::BAD_REQUEST, "invalid `since` (use 24h|7d|30d|all)".to_string()))?;
+    let cutoff = parse_since(&since_label).ok_or((
+        StatusCode::BAD_REQUEST,
+        "invalid `since` (use 24h|7d|30d|all)".to_string(),
+    ))?;
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
 
     let rows: Vec<RepoRow> = sqlx::query_as(
@@ -573,30 +601,29 @@ async fn list_repos(
 
     let repos = rows
         .into_iter()
-        .map(|r| {
-            RepoOut {
-                total_tokens: r.input_tokens
-                    + r.output_tokens
-                    + r.cache_creation_tokens,
-                estimated_cost_usd: cost_usd(
-                    r.input_tokens,
-                    r.output_tokens,
-                    r.cache_read_tokens,
-                    r.cache_creation_tokens,
-                ),
-                repo: r.repo,
-                sessions: r.sessions,
-                input_tokens: r.input_tokens,
-                output_tokens: r.output_tokens,
-                cache_read_tokens: r.cache_read_tokens,
-                cache_creation_tokens: r.cache_creation_tokens,
-                hook_overhead_tokens: r.hook_overhead_tokens,
-                last_active: r.last_active,
-            }
+        .map(|r| RepoOut {
+            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
+            estimated_cost_usd: cost_usd(
+                r.input_tokens,
+                r.output_tokens,
+                r.cache_read_tokens,
+                r.cache_creation_tokens,
+            ),
+            repo: r.repo,
+            sessions: r.sessions,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
+            hook_overhead_tokens: r.hook_overhead_tokens,
+            last_active: r.last_active,
         })
         .collect();
 
-    Ok(Json(ReposResponse { since: since_label, repos }))
+    Ok(Json(ReposResponse {
+        since: since_label,
+        repos,
+    }))
 }
 
 /// Resolve a `since` label to an optional cutoff timestamp. `all` → None.
@@ -697,8 +724,10 @@ async fn repo_series(
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
 
     let since_label = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff = parse_since(&since_label)
-        .ok_or((StatusCode::BAD_REQUEST, "invalid `since` (use 24h|7d|30d|all)".to_string()))?;
+    let cutoff = parse_since(&since_label).ok_or((
+        StatusCode::BAD_REQUEST,
+        "invalid `since` (use 24h|7d|30d|all)".to_string(),
+    ))?;
     let unit = determine_grouping_unit(&since_label);
     let tz = safe_tz(&q.tz);
 
@@ -739,9 +768,7 @@ async fn repo_series(
     let points = rows
         .into_iter()
         .map(|r| SeriesPoint {
-            total_tokens: r.input_tokens
-                + r.output_tokens
-                + r.cache_creation_tokens,
+            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
             estimated_cost_usd: cost_usd(
                 r.input_tokens,
                 r.output_tokens,
@@ -757,7 +784,11 @@ async fn repo_series(
         })
         .collect();
 
-    Ok(Json(SeriesResponse { repo: name, since: since_label, points }))
+    Ok(Json(SeriesResponse {
+        repo: name,
+        since: since_label,
+        points,
+    }))
 }
 
 // ---- /v1/repo-groups : manual repo → group mapping (#224) ------------------
@@ -795,7 +826,10 @@ async fn list_repo_groups(
     for r in rows {
         match groups.last_mut() {
             Some(g) if g.group == r.group_name => g.members.push(r.repo),
-            _ => groups.push(RepoGroupOut { group: r.group_name, members: vec![r.repo] }),
+            _ => groups.push(RepoGroupOut {
+                group: r.group_name,
+                members: vec![r.repo],
+            }),
         }
     }
     Ok(Json(groups))
@@ -842,7 +876,10 @@ async fn create_repo_group(
         repos.push(r);
     }
     if repos.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "at least one repo is required".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "at least one repo is required".to_string(),
+        ));
     }
 
     // Checks + upsert run in one transaction under a per-user lock, so two
@@ -957,20 +994,28 @@ async fn delete_repo_group(
 ) -> Result<StatusCode, (StatusCode, String)> {
     let user_id = auth_any(&st, &headers).await?;
     let group = group.trim().to_string();
-    let affected = match q.member.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
-        Some(member) => sqlx::query(
-            "delete from repo_aliases where user_id = $1 and group_name = $2 and repo = $3",
-        )
-        .bind(user_id)
-        .bind(&group)
-        .bind(&member)
-        .execute(&st.db)
-        .await,
-        None => sqlx::query("delete from repo_aliases where user_id = $1 and group_name = $2")
+    let affected = match q
+        .member
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+    {
+        Some(member) => {
+            sqlx::query(
+                "delete from repo_aliases where user_id = $1 and group_name = $2 and repo = $3",
+            )
             .bind(user_id)
             .bind(&group)
+            .bind(&member)
             .execute(&st.db)
-            .await,
+            .await
+        }
+        None => {
+            sqlx::query("delete from repo_aliases where user_id = $1 and group_name = $2")
+                .bind(user_id)
+                .bind(&group)
+                .execute(&st.db)
+                .await
+        }
     }
     .map_err(internal)?;
 
@@ -996,8 +1041,10 @@ async fn account_series(
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
 
     let since_label = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff = parse_since(&since_label)
-        .ok_or((StatusCode::BAD_REQUEST, "invalid `since` (use 24h|7d|30d|all)".to_string()))?;
+    let cutoff = parse_since(&since_label).ok_or((
+        StatusCode::BAD_REQUEST,
+        "invalid `since` (use 24h|7d|30d|all)".to_string(),
+    ))?;
     let unit = determine_grouping_unit(&since_label);
     let tz = safe_tz(&q.tz);
 
@@ -1028,9 +1075,7 @@ async fn account_series(
     let points = rows
         .into_iter()
         .map(|r| SeriesPoint {
-            total_tokens: r.input_tokens
-                + r.output_tokens
-                + r.cache_creation_tokens,
+            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
             estimated_cost_usd: cost_usd(
                 r.input_tokens,
                 r.output_tokens,
@@ -1046,7 +1091,10 @@ async fn account_series(
         })
         .collect();
 
-    Ok(Json(AccountSeriesResponse { since: since_label, points }))
+    Ok(Json(AccountSeriesResponse {
+        since: since_label,
+        points,
+    }))
 }
 
 // ---- key management (admin-gated) -----------------------------------------
@@ -1143,7 +1191,14 @@ async fn create_key(
     .await
     .map_err(internal)?;
 
-    Ok((StatusCode::CREATED, Json(CreatedKey { id, key, label: req.label })))
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedKey {
+            id,
+            key,
+            label: req.label,
+        }),
+    ))
 }
 
 async fn revoke_key(
@@ -1161,7 +1216,10 @@ async fn revoke_key(
     .await
     .map_err(internal)?;
     if res.rows_affected() == 0 {
-        return Err((StatusCode::NOT_FOUND, "no active key with that id".to_string()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "no active key with that id".to_string(),
+        ));
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1233,17 +1291,15 @@ async fn list_models(
 ) -> Result<Json<Vec<ModelOut>>, (StatusCode, String)> {
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
     let since = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff = parse_since(&since)
-        .ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
+    let cutoff =
+        parse_since(&since).ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
 
-    let rows: Vec<ModelRow> = sqlx::query_as(
-        MODEL_ROLLUP_SQL,
-    )
-    .bind(user_id)
-    .bind(cutoff)
-    .fetch_all(&st.db)
-    .await
-    .map_err(internal)?;
+    let rows: Vec<ModelRow> = sqlx::query_as(MODEL_ROLLUP_SQL)
+        .bind(user_id)
+        .bind(cutoff)
+        .fetch_all(&st.db)
+        .await
+        .map_err(internal)?;
 
     let out = rows
         .into_iter()
@@ -1323,7 +1379,8 @@ async fn trends(
 
     let delta_pct = if has_previous && row.previous_tokens > 0 {
         Some(
-            ((row.current_tokens - row.previous_tokens) as f64 / row.previous_tokens as f64 * 100.0
+            ((row.current_tokens - row.previous_tokens) as f64 / row.previous_tokens as f64
+                * 100.0
                 * 10.0)
                 .round()
                 / 10.0,
@@ -1393,8 +1450,10 @@ async fn dashboard(
 ) -> Result<Json<DashboardResponse>, (StatusCode, String)> {
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
     let since = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff = parse_since(&since)
-        .ok_or((StatusCode::BAD_REQUEST, "invalid `since` (use 24h|7d|30d|90d|all)".to_string()))?;
+    let cutoff = parse_since(&since).ok_or((
+        StatusCode::BAD_REQUEST,
+        "invalid `since` (use 24h|7d|30d|90d|all)".to_string(),
+    ))?;
 
     // The seven blocks below are independent reads over (user_id, cutoff); run
     // them concurrently via try_join! so wall time is bounded by the slowest
@@ -1419,7 +1478,9 @@ async fn dashboard(
         group by coalesce(a.group_name, t.repo) order by max(t.ended_at) desc limit 500
         "#,
     )
-    .bind(user_id).bind(cutoff).fetch_all(&st.db);
+    .bind(user_id)
+    .bind(cutoff)
+    .fetch_all(&st.db);
 
     // 2) account-wide daily series
     let unit = determine_grouping_unit(&since);
@@ -1437,11 +1498,17 @@ async fn dashboard(
         group by day order by day asc
         "#,
     )
-    .bind(user_id).bind(cutoff).bind(unit).bind(&tz).fetch_all(&st.db);
+    .bind(user_id)
+    .bind(cutoff)
+    .bind(unit)
+    .bind(&tz)
+    .fetch_all(&st.db);
 
     // 3) per-model rollups
     let model_fut = sqlx::query_as::<_, ModelRow>(MODEL_ROLLUP_SQL)
-        .bind(user_id).bind(cutoff).fetch_all(&st.db);
+        .bind(user_id)
+        .bind(cutoff)
+        .fetch_all(&st.db);
 
     // 4) trends (period-over-period + projection)
     let dur = parse_window_duration(&since);
@@ -1479,7 +1546,9 @@ async fn dashboard(
         order by tokens desc
         "#,
     )
-    .bind(user_id).bind(cutoff).fetch_all(&st.db);
+    .bind(user_id)
+    .bind(cutoff)
+    .fetch_all(&st.db);
 
     // 6) MCP servers: loaded vs actually called (#153). Restricted to rows from
     // a call-tracking CLI (turn_count > 0) — see McpUsageOut. The union covers
@@ -1506,7 +1575,9 @@ async fn dashboard(
         order by sessions_loaded desc, server
         "#,
     )
-    .bind(user_id).bind(cutoff).fetch_all(&st.db);
+    .bind(user_id)
+    .bind(cutoff)
+    .fetch_all(&st.db);
 
     // 7) avg measured baseline across call-tracking sessions (#152)
     let baseline_fut = sqlx::query_scalar::<_, i64>(
@@ -1517,20 +1588,47 @@ async fn dashboard(
           and turn_count > 0 and baseline_tokens > 0
         "#,
     )
-    .bind(user_id).bind(cutoff).fetch_one(&st.db);
+    .bind(user_id)
+    .bind(cutoff)
+    .fetch_one(&st.db);
 
-    let (repo_rows, series_rows, model_rows, trow, overhead_by_hook, mcp_usage, avg_baseline_tokens) =
-        tokio::try_join!(repo_fut, series_fut, model_fut, trend_fut, hook_fut, mcp_fut, baseline_fut)
-            .map_err(internal)?;
+    let (
+        repo_rows,
+        series_rows,
+        model_rows,
+        trow,
+        overhead_by_hook,
+        mcp_usage,
+        avg_baseline_tokens,
+    ) = tokio::try_join!(
+        repo_fut,
+        series_fut,
+        model_fut,
+        trend_fut,
+        hook_fut,
+        mcp_fut,
+        baseline_fut
+    )
+    .map_err(internal)?;
 
     let repos = repo_rows
         .into_iter()
         .map(|r| RepoOut {
             total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            estimated_cost_usd: cost_usd(r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens),
-            repo: r.repo, sessions: r.sessions, input_tokens: r.input_tokens, output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens, cache_creation_tokens: r.cache_creation_tokens,
-            hook_overhead_tokens: r.hook_overhead_tokens, last_active: r.last_active,
+            estimated_cost_usd: cost_usd(
+                r.input_tokens,
+                r.output_tokens,
+                r.cache_read_tokens,
+                r.cache_creation_tokens,
+            ),
+            repo: r.repo,
+            sessions: r.sessions,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
+            hook_overhead_tokens: r.hook_overhead_tokens,
+            last_active: r.last_active,
         })
         .collect();
 
@@ -1538,29 +1636,55 @@ async fn dashboard(
         .into_iter()
         .map(|r| SeriesPoint {
             total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            estimated_cost_usd: cost_usd(r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens),
-            day: r.day, sessions: r.sessions, input_tokens: r.input_tokens, output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens, cache_creation_tokens: r.cache_creation_tokens,
+            estimated_cost_usd: cost_usd(
+                r.input_tokens,
+                r.output_tokens,
+                r.cache_read_tokens,
+                r.cache_creation_tokens,
+            ),
+            day: r.day,
+            sessions: r.sessions,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
         })
         .collect();
 
     // API-equivalent cost, priced per model (#72/#73), summed then rounded to cents.
     let api_cost_raw: f64 = model_rows
         .iter()
-        .map(|r| cost_for(Some(&r.model), r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_creation_tokens))
+        .map(|r| {
+            cost_for(
+                Some(&r.model),
+                r.input_tokens,
+                r.output_tokens,
+                r.cache_read_tokens,
+                r.cache_creation_tokens,
+            )
+        })
         .sum();
     let api_cost_usd = (api_cost_raw * 100.0).round() / 100.0;
     let models = model_rows
         .into_iter()
         .map(|r| ModelOut {
             total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            model: r.model, sessions: r.sessions, input_tokens: r.input_tokens, output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens, cache_creation_tokens: r.cache_creation_tokens,
+            model: r.model,
+            sessions: r.sessions,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
         })
         .collect();
 
     let delta_pct = if has_previous && trow.previous_tokens > 0 {
-        Some(((trow.current_tokens - trow.previous_tokens) as f64 / trow.previous_tokens as f64 * 1000.0).round() / 10.0)
+        Some(
+            ((trow.current_tokens - trow.previous_tokens) as f64 / trow.previous_tokens as f64
+                * 1000.0)
+                .round()
+                / 10.0,
+        )
     } else {
         None
     };
@@ -1579,8 +1703,15 @@ async fn dashboard(
     };
 
     Ok(Json(DashboardResponse {
-        since, repos, series, models, trends, api_cost_usd, overhead_by_hook,
-        mcp_usage, avg_baseline_tokens,
+        since,
+        repos,
+        series,
+        models,
+        trends,
+        api_cost_usd,
+        overhead_by_hook,
+        mcp_usage,
+        avg_baseline_tokens,
     }))
 }
 
@@ -1667,8 +1798,8 @@ async fn list_sessions(
 ) -> Result<Json<Vec<SessionOut>>, (StatusCode, String)> {
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
     let since = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff = parse_since(&since)
-        .ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
+    let cutoff =
+        parse_since(&since).ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
     let repo = q.repo.filter(|r| !r.is_empty());
 
     let rows: Vec<SessionRow> = sqlx::query_as(
@@ -1700,7 +1831,9 @@ async fn list_sessions(
     .await
     .map_err(internal)?;
 
-    Ok(Json(rows.into_iter().map(SessionOut::from).collect::<Vec<_>>()))
+    Ok(Json(
+        rows.into_iter().map(SessionOut::from).collect::<Vec<_>>(),
+    ))
 }
 
 // ---- GET /v1/session/:id : one session + its plugin overhead breakdown (#102) -
@@ -1800,8 +1933,8 @@ async fn export(
     use axum::response::IntoResponse;
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
     let since = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff = parse_since(&since)
-        .ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
+    let cutoff =
+        parse_since(&since).ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
 
     let rows: Vec<ExportRow> = sqlx::query_as(
         r#"
@@ -1840,7 +1973,10 @@ async fn export(
     }
     Ok(axum::response::Response::builder()
         .header("content-type", "text/csv; charset=utf-8")
-        .header("content-disposition", "attachment; filename=\"tokenmoth-export.csv\"")
+        .header(
+            "content-disposition",
+            "attachment; filename=\"tokenmoth-export.csv\"",
+        )
         .body(axum::body::Body::from(csv))
         .unwrap())
 }
@@ -1922,7 +2058,8 @@ async fn get_budget(
     let month_start = {
         use chrono::{Datelike, TimeZone};
         let now = Utc::now();
-        Utc.with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0).unwrap()
+        Utc.with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+            .unwrap()
     };
     let model_rows: Vec<ModelRow> = sqlx::query_as(MODEL_ROLLUP_SQL)
         .bind(user_id)
@@ -1948,7 +2085,11 @@ async fn get_budget(
     } else {
         0.0
     };
-    Ok(Json(BudgetOut { budget_usd: budget, spend_usd: spend, pct }))
+    Ok(Json(BudgetOut {
+        budget_usd: budget,
+        spend_usd: spend,
+        pct,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1994,22 +2135,23 @@ async fn auth_supabase_user(
     headers: &HeaderMap,
 ) -> Result<(uuid::Uuid, Option<String>), (StatusCode, String)> {
     let token = bearer(headers).ok_or((StatusCode::UNAUTHORIZED, "missing token".to_string()))?;
-    let secret = std::env::var("SUPABASE_JWT_SECRET").ok().filter(|s| !s.is_empty());
+    let secret = std::env::var("SUPABASE_JWT_SECRET")
+        .ok()
+        .filter(|s| !s.is_empty());
 
-    let claims = decode_supabase_jwt(&token, &st.jwks, secret.as_deref())
-        .map_err(|e| {
-            // The library's reason goes to the logs only, never into the body.
-            // Logged with Debug: it can quote the unverified token, and Debug
-            // escapes newlines, so a caller cannot forge log lines.
-            // A token without a dot is no JWT but a CLI api key on its way
-            // through `auth_any`: expected there, so not a warning.
-            if token.contains('.') {
-                tracing::warn!(error = ?e, "JWT rejected");
-            } else {
-                tracing::debug!(error = ?e, "bearer token is not a JWT");
-            }
-            (StatusCode::UNAUTHORIZED, "invalid token".to_string())
-        })?;
+    let claims = decode_supabase_jwt(&token, &st.jwks, secret.as_deref()).map_err(|e| {
+        // The library's reason goes to the logs only, never into the body.
+        // Logged with Debug: it can quote the unverified token, and Debug
+        // escapes newlines, so a caller cannot forge log lines.
+        // A token without a dot is no JWT but a CLI api key on its way
+        // through `auth_any`: expected there, so not a warning.
+        if token.contains('.') {
+            tracing::warn!(error = ?e, "JWT rejected");
+        } else {
+            tracing::debug!(error = ?e, "bearer token is not a JWT");
+        }
+        (StatusCode::UNAUTHORIZED, "invalid token".to_string())
+    })?;
 
     let supa_uid = uuid::Uuid::parse_str(&claims.sub)
         .map_err(|_| (StatusCode::UNAUTHORIZED, "bad subject".to_string()))?;
@@ -2106,7 +2248,10 @@ async fn load_jwks() -> Vec<(String, jsonwebtoken::DecodingKey)> {
     let Ok(url) = std::env::var("SUPABASE_URL") else {
         return Vec::new();
     };
-    let endpoint = format!("{}/auth/v1/.well-known/jwks.json", url.trim_end_matches('/'));
+    let endpoint = format!(
+        "{}/auth/v1/.well-known/jwks.json",
+        url.trim_end_matches('/')
+    );
     let set: jsonwebtoken::jwk::JwkSet = match reqwest::get(&endpoint).await {
         Ok(r) => match r.json().await {
             Ok(s) => s,
@@ -2124,7 +2269,9 @@ async fn load_jwks() -> Vec<(String, jsonwebtoken::DecodingKey)> {
         .iter()
         .filter_map(|jwk| {
             let kid = jwk.common.key_id.clone()?;
-            jsonwebtoken::DecodingKey::from_jwk(jwk).ok().map(|d| (kid, d))
+            jsonwebtoken::DecodingKey::from_jwk(jwk)
+                .ok()
+                .map(|d| (kid, d))
         })
         .collect()
 }
@@ -2165,10 +2312,7 @@ async fn get_or_create_user(
 /// <token>`; we try the JWT first (a CLI key fails JWT header decode cheaply) and
 /// fall back to the api-key table. Used by endpoints both front-ends drive, e.g.
 /// repo grouping (#224).
-async fn auth_any(
-    st: &AppState,
-    headers: &HeaderMap,
-) -> Result<uuid::Uuid, (StatusCode, String)> {
+async fn auth_any(st: &AppState, headers: &HeaderMap) -> Result<uuid::Uuid, (StatusCode, String)> {
     match auth_supabase_user(st, headers).await {
         Ok((uid, _)) => return Ok(uid),
         // Only a rejected JWT falls back to the key lookup; a database error
@@ -2180,12 +2324,9 @@ async fn auth_any(
 }
 
 /// Shared Bearer-key → user_id resolution.
-async fn auth_user(
-    db: &PgPool,
-    headers: &HeaderMap,
-) -> Result<uuid::Uuid, (StatusCode, String)> {
-    let key = bearer(headers)
-        .ok_or((StatusCode::UNAUTHORIZED, "missing bearer token".to_string()))?;
+async fn auth_user(db: &PgPool, headers: &HeaderMap) -> Result<uuid::Uuid, (StatusCode, String)> {
+    let key =
+        bearer(headers).ok_or((StatusCode::UNAUTHORIZED, "missing bearer token".to_string()))?;
     sqlx::query_scalar("select user_id from api_keys where key_hash = $1 and revoked_at is null")
         .bind(hash_key(&key))
         .fetch_optional(db)
@@ -2244,7 +2385,10 @@ fn clean_repo(raw: &str) -> String {
 /// only — never into the response body (audit: error detail leak).
 fn internal<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     tracing::error!(error = %e, "internal server error");
-    (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal error".to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -2312,21 +2456,34 @@ mod tests {
     #[test]
     fn api_cost_prices_per_model_family() {
         // 1M input + 1M output, by family.
-        assert_eq!(cost_for(Some("claude-opus-4-8"), 1_000_000, 1_000_000, 0, 0), 30.0); // 5 + 25
-        assert_eq!(cost_for(Some("claude-sonnet-4-6"), 1_000_000, 1_000_000, 0, 0), 18.0); // 3 + 15
-        assert_eq!(cost_for(Some("claude-haiku-4-5"), 1_000_000, 1_000_000, 0, 0), 6.0); // 1 + 5
-        // fable / mythos family → $10 / $50 per MTok.
-        assert_eq!(cost_for(Some("claude-fable-5"), 1_000_000, 1_000_000, 0, 0), 60.0); // 10 + 50
-        assert_eq!(cost_for(Some("claude-mythos-1"), 1_000_000, 1_000_000, 0, 0), 60.0);
+        assert_eq!(
+            cost_for(Some("claude-opus-4-8"), 1_000_000, 1_000_000, 0, 0),
+            30.0
+        ); // 5 + 25
+        assert_eq!(
+            cost_for(Some("claude-sonnet-4-6"), 1_000_000, 1_000_000, 0, 0),
+            18.0
+        ); // 3 + 15
+        assert_eq!(
+            cost_for(Some("claude-haiku-4-5"), 1_000_000, 1_000_000, 0, 0),
+            6.0
+        ); // 1 + 5
+           // fable / mythos family → $10 / $50 per MTok.
+        assert_eq!(
+            cost_for(Some("claude-fable-5"), 1_000_000, 1_000_000, 0, 0),
+            60.0
+        ); // 10 + 50
+        assert_eq!(
+            cost_for(Some("claude-mythos-1"), 1_000_000, 1_000_000, 0, 0),
+            60.0
+        );
         // null/unknown → Opus fallback.
         assert_eq!(cost_for(None, 1_000_000, 0, 0, 0), 5.0);
         assert_eq!(cost_for(Some("mystery"), 1_000_000, 0, 0, 0), 5.0);
         // cache read = 10% input, cache write = 125% input (Opus).
         assert!((cost_for(Some("opus"), 0, 0, 1_000_000, 1_000_000) - (0.5 + 6.25)).abs() < 1e-9);
         // cache multipliers track the family's input price (fable).
-        assert!(
-            (cost_for(Some("fable"), 0, 0, 1_000_000, 1_000_000) - (1.0 + 12.5)).abs() < 1e-9
-        );
+        assert!((cost_for(Some("fable"), 0, 0, 1_000_000, 1_000_000) - (1.0 + 12.5)).abs() < 1e-9);
     }
 
     #[test]
@@ -2341,7 +2498,10 @@ mod tests {
     #[test]
     fn safe_tz_accepts_valid_iana_and_falls_back() {
         assert_eq!(safe_tz(&Some("Europe/Berlin".into())), "Europe/Berlin");
-        assert_eq!(safe_tz(&Some("America/Los_Angeles".into())), "America/Los_Angeles");
+        assert_eq!(
+            safe_tz(&Some("America/Los_Angeles".into())),
+            "America/Los_Angeles"
+        );
         assert_eq!(safe_tz(&Some("UTC".into())), "UTC");
         // junk / injection attempts / empty / missing -> UTC
         assert_eq!(safe_tz(&Some("Not/AZone".into())), "UTC");
