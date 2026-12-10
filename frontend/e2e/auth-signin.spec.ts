@@ -198,4 +198,24 @@ test.describe("sign-in", () => {
     await expect(page.getByRole("link", { name: "settings" }).first()).toBeVisible();
     expect(offsite, "no request to another host").toEqual([]);
   });
+
+  test("S6 · a signed-out deep link returns to that page after sign-in", async ({ page, context }) => {
+    // The proxy sent signed-out visitors to /login without next=, so sign-in
+    // ended on / instead of the page they opened (#306).
+    await ensureUser(SIGNIN);
+    const deep = "/settings?since=7d";
+    await page.goto(deep);
+    await expect(page).toHaveURL(/\/login\?next=/);
+    expect(new URL(page.url()).searchParams.get("next")).toBe(deep);
+    expect(new URL(page.url()).searchParams.has("since"), "query moved into next").toBe(false);
+
+    const redirectTo = await appRedirectTo(page, () =>
+      page.getByRole("button", { name: "Continue with GitHub" }).click(),
+    );
+    expect(new URL(redirectTo).searchParams.get("next")).toBe(deep);
+
+    const origin = await finishSignIn(page, context, redirectTo);
+    await expect(page).toHaveURL(`${origin}${deep}`);
+    await shot(page, "6-deep-link-return.png");
+  });
 });
