@@ -1271,3 +1271,56 @@ async fn ops_account_exists_matches_the_trimmed_lower_case_email_hash() {
     assert_eq!(code.as_deref(), Some("22023"), "a raw address is refused");
     db.drop_db().await;
 }
+
+/// A self-hosted server may run the migrations as a role that is not named
+/// postgres and cannot create roles: 0017 must still apply, so the API starts.
+#[tokio::test]
+async fn migrations_apply_as_an_owner_that_cannot_create_roles() {
+    let Some(db) = empty_db().await else {
+        return;
+    };
+    // Generated here, never input.
+    let owner = format!("tm_owner_{}", uuid::Uuid::new_v4().simple());
+    for q in [
+        format!("create role \"{owner}\" nologin nocreaterole"),
+        // A test server whose admin is not a superuser (Supabase) needs this for `set role`.
+        format!("grant \"{owner}\" to current_user"),
+        format!("grant create on database \"{}\" to \"{owner}\"", db.name),
+        format!("grant all on schema public to \"{owner}\""),
+    ] {
+        sqlx::query(AssertSqlSafe(q))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let set_role = format!("set role \"{owner}\"");
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let q = set_role.clone();
+            Box::pin(async move {
+                sqlx::query(AssertSqlSafe(q)).execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(db.pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    MIGRATOR
+        .run(&pool)
+        .await
+        .expect("migrations apply as a role without CREATEROLE");
+    let ops_owner: String = sqlx::query_scalar(
+        "select pg_get_userbyid(proowner)::text from pg_proc where proname = 'user_rows'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ops_owner, owner);
+    pool.close().await;
+    let admin = db.admin.clone();
+    db.drop_db().await;
+    let _ = sqlx::query(AssertSqlSafe(format!("drop role if exists \"{owner}\"")))
+        .execute(&admin)
+        .await;
+}

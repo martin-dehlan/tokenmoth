@@ -9,8 +9,11 @@
 --   roles run only where the role exists, and auth.users is looked up at call time.
 -- - TokenMoth's tables key on public.users.id, not on the auth user id: user_rows maps the auth
 --   user id to users.supabase_user_id first, then counts the rows that hold that users.id.
--- - Role creation tolerates a parallel run (the test suite migrates many databases on one
---   server, and roles are per server).
+-- - The role is optional. A self-hosted server may have no role named postgres, or run the
+--   migrations as a role that cannot create roles: then ops_read is not created, the checks are
+--   executable by their owner only, and the API starts as before. Role creation and the grant
+--   also tolerate a parallel run (the test suite migrates many databases on one server, and
+--   roles are per server).
 -- Every statement can run again.
 
 create schema if not exists ops;
@@ -21,15 +24,26 @@ revoke all on schema ops from public;
 -- query and the execute grant below. Its one member is postgres: never grant it to another role.
 do $$
 begin
-  if not exists (select 1 from pg_catalog.pg_roles where rolname = 'ops_read') then
+  if not exists (select 1 from pg_catalog.pg_roles where rolname = 'ops_read')
+    and exists (select 1 from pg_catalog.pg_roles
+                where rolname = current_user and (rolsuper or rolcreaterole)) then
     create role ops_read nologin;
   end if;
 exception
-  when duplicate_object or unique_violation then null; -- created by a parallel run
+  when duplicate_object or unique_violation then null; -- done by a parallel run
 end
 $$;
-grant ops_read to postgres;
-grant usage on schema ops to ops_read;
+do $$
+begin
+  if exists (select 1 from pg_catalog.pg_roles where rolname = 'ops_read')
+    and exists (select 1 from pg_catalog.pg_roles where rolname = 'postgres') then
+    grant ops_read to postgres;
+  end if;
+exception
+  when unique_violation then null;        -- done by a parallel run
+  when insufficient_privilege then null;  -- ops_read made by another role: its admin grants it
+end
+$$;
 
 -- Does an auth user with this e-mail still exist? The argument is the hex sha256 of the e-mail,
 -- trimmed and in lower case, never the address. A boolean on a hash is an enumeration oracle:
@@ -115,5 +129,12 @@ begin
   end loop;
 end
 $$;
-grant execute on function ops.account_exists(text) to ops_read;
-grant execute on function ops.user_rows(text) to ops_read;
+do $$
+begin
+  if exists (select 1 from pg_catalog.pg_roles where rolname = 'ops_read') then
+    grant usage on schema ops to ops_read;
+    grant execute on function ops.account_exists(text) to ops_read;
+    grant execute on function ops.user_rows(text) to ops_read;
+  end if;
+end
+$$;
