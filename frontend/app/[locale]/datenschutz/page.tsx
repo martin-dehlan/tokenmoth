@@ -82,7 +82,9 @@ function En() {
       <p>
         When you access the website, technically necessary data (e.g. IP address, timestamp,
         user agent) is processed by our hosting provider. Legal basis: legitimate interest in
-        operation and security (Art. 6(1)(f) GDPR).
+        operation and security (Art. 6(1)(f) GDPR). If deleting the sign-in account fails for good
+        during an account deletion, the API logs that account&apos;s user ID (not the email address)
+        so we can complete the deletion.
       </p>
       <h3>d) Product analytics (consent only)</h3>
       <p>
@@ -174,7 +176,9 @@ function De() {
       <p>
         Beim Aufruf der Website werden technisch notwendige Daten (z. B. IP-Adresse, Zeitpunkt,
         User-Agent) durch unseren Hosting-Dienstleister verarbeitet. Rechtsgrundlage: berechtigtes
-        Interesse an Betrieb und Sicherheit (Art. 6 Abs. 1 lit. f DSGVO).
+        Interesse an Betrieb und Sicherheit (Art. 6 Abs. 1 lit. f DSGVO). Scheitert bei einer
+        Kontolöschung das Löschen des Anmeldekontos endgültig, protokolliert die API dessen
+        Nutzer-ID (nicht die E-Mail-Adresse), damit wir die Löschung abschließen können.
       </p>
       <h3>d) Produkt-Analytics (nur mit Einwilligung)</h3>
       <p>
