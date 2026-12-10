@@ -30,3 +30,12 @@ export function loginPath(pathname: string, search: string): string {
   if (next === "/") return "/login";
   return `/login?${new URLSearchParams({ next })}`;
 }
+
+// /login after a failed callback: a fixed error code, and the `next` the
+// sign-in started with, so the retry still returns to that page (#306).
+// `next` must already have passed safeNext.
+export function loginErrorPath(error: string, next: string): string {
+  const q = new URLSearchParams({ error });
+  if (next !== "/") q.set("next", next);
+  return `/login?${q}`;
+}

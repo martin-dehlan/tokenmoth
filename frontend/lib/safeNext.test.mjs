@@ -1,7 +1,7 @@
 // Run with `npm test`. Pins #302: ?next= after sign-in stays on this site.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loginPath, safeNext } from "./safeNext.ts";
+import { loginErrorPath, loginPath, safeNext } from "./safeNext.ts";
 
 const kept = [
   ["/", "/"],
@@ -76,4 +76,12 @@ test("loginPath carries the page a signed-out visitor opened as next (#306)", ()
       assert.equal(safeNext(next), path + search, "safeNext keeps it as is");
     }
   }
+});
+
+test("loginErrorPath keeps next after a failed callback (#306)", () => {
+  assert.equal(loginErrorPath("provider", "/"), "/login?error=provider");
+  assert.equal(loginErrorPath("exchange_failed", "/repo/x?since=7d"), "/login?error=exchange_failed&next=%2Frepo%2Fx%3Fsince%3D7d");
+  const u = new URL(loginErrorPath("missing_code", "/settings"), "https://tokenmoth.com");
+  assert.equal(u.searchParams.get("error"), "missing_code");
+  assert.equal(safeNext(u.searchParams.get("next")), "/settings");
 });
