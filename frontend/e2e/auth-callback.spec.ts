@@ -19,6 +19,13 @@ test.describe("signed out", () => {
       location: "/login?error=exchange_failed",
       leak: "verifier",
     },
+    {
+      // #306: the page the sign-in started from survives a failed attempt.
+      row: "E3 · code exchange fails on a deep link",
+      path: "/auth/callback?code=not-a-real-code&next=%2Fsettings%3Fsince%3D7d",
+      location: "/login?error=exchange_failed&next=%2Fsettings%3Fsince%3D7d",
+      leak: "verifier",
+    },
   ];
 
   for (const c of cases) {

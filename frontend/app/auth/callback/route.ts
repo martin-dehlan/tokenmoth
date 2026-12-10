@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest, NextResponse } from "next/server";
 import { publicEnv } from "@/lib/env.public";
-import { safeNext } from "@/lib/safeNext";
+import { loginErrorPath, safeNext } from "@/lib/safeNext";
 
 // OAuth redirect target. Sets session cookies DIRECTLY on the redirect response
 // (cookies via next/headers don't reliably attach to a redirect).
@@ -33,9 +33,9 @@ export async function GET(request: NextRequest) {
     const providerError = searchParams.get("error");
     if (providerError) {
       console.error("[auth/callback] provider error", providerError, searchParams.get("error_description") ?? "");
-      return redirect("/login?error=provider");
+      return redirect(loginErrorPath("provider", next));
     }
-    return redirect("/login?error=missing_code");
+    return redirect(loginErrorPath("missing_code", next));
   }
 
   const response = NextResponse.next();
@@ -66,7 +66,7 @@ export async function GET(request: NextRequest) {
     console.error("[auth/callback] exchangeCodeForSession failed", error.code ?? error.name, error.message);
     // `response` holds only cookie deletions here (the used flow's verifier),
     // which would otherwise linger for 400 days.
-    return redirect("/login?error=exchange_failed", response);
+    return redirect(loginErrorPath("exchange_failed", next), response);
   }
   // Carry the session cookies Supabase just wrote onto the relative redirect.
   return redirect(next, response);

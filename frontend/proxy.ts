@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { defaultLocale, legalSlugs, locales } from "@/lib/i18n";
 import { publicEnv } from "@/lib/env.public";
+import { loginPath } from "@/lib/safeNext";
 
 const LEGAL = new Set<string>(legalSlugs);
 // Every locale-prefixed legal path is public (e.g. /en/impressum, /de/agb).
@@ -55,9 +56,9 @@ export async function proxy(request: NextRequest) {
   // Gate everything the matcher covers (login + /auth/* are excluded below).
   // The root path is public: it serves the marketing landing page to guests
   // and the dashboard to authenticated users (branch lives in app/page.tsx).
+  // The page they opened rides along as ?next= (lib/safeNext.ts, #306).
   if (!user && !isPublic) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/login";
+    const url = new URL(loginPath(path, request.nextUrl.search), request.url);
     return NextResponse.redirect(url);
   }
 

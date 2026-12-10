@@ -9,6 +9,7 @@ import BackfillCommand from "@/components/BackfillCommand";
 import CopyIconButton from "@/components/CopyIconButton";
 import { detectOs, installSequence, methodNote, type Method, type Os } from "@/lib/install";
 import { publicEnv } from "@/lib/env.public";
+import { loginPath } from "@/lib/safeNext";
 
 const PH = publicEnv.posthogKey;
 const API_URL = publicEnv.apiUrl;
@@ -155,7 +156,7 @@ export default function OnboardingFlow() {
         ) : phase === "have-key" ? (
           sessionExpired ? (
             <Link
-              href="/login"
+              href={loginPath("/onboarding", "")}
               className="inline-flex items-center gap-2 rounded-btn bg-ink px-5 py-2.5 text-[14px] font-medium text-canvas shadow-btn transition-colors hover:opacity-90 active:translate-y-px"
             >
               Sign in to continue →

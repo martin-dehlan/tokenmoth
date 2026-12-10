@@ -18,3 +18,24 @@ export function safeNext(raw: string | null | undefined): string {
   if (url.origin !== BASE || url.pathname.startsWith("//")) return "/";
   return url.pathname + url.search + url.hash;
 }
+
+// Where the proxy sends a signed-out visitor: /login, carrying the page they
+// opened as `next` so sign-in returns there (#306). Their own query belongs to
+// that page, so it goes inside `next`, not onto /login. API routes get no
+// `next`: they are fetched by the page, never opened, so a return there would
+// show raw JSON.
+export function loginPath(pathname: string, search: string): string {
+  if (pathname === "/api" || pathname.startsWith("/api/")) return "/login";
+  const next = safeNext(pathname + search);
+  if (next === "/") return "/login";
+  return `/login?${new URLSearchParams({ next })}`;
+}
+
+// /login after a failed callback: a fixed error code, and the `next` the
+// sign-in started with, so the retry still returns to that page (#306).
+// `next` must already have passed safeNext.
+export function loginErrorPath(error: string, next: string): string {
+  const q = new URLSearchParams({ error });
+  if (next !== "/") q.set("next", next);
+  return `/login?${q}`;
+}
