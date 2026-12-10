@@ -31,7 +31,7 @@ async function keyCount(token: string) {
   return ((await r.json()) as unknown[]).length;
 }
 
-test("X1 · deleting the account in settings also removes its sign-in user", async ({ browser }) => {
+test("X1 · deleting the account in settings also removes its sign-in user", async ({ page }) => {
   await ensureUser(email);
   const s = await mintSession(email);
   const meRes = await api(s.accessToken, "GET", "/v1/me");
@@ -42,11 +42,10 @@ test("X1 · deleting the account in settings also removes its sign-in user", asy
   const authId = before.user?.id;
   expect(authId, "auth user before the delete").toBeTruthy();
 
-  const context = await browser.newContext();
-  await context.addCookies(
+  // The test's own page, so the console-error fixture watches it.
+  await page.context().addCookies(
     s.cookies.map(({ name, value }) => ({ name, value, url: BASE_URL, httpOnly: false, sameSite: "Lax" as const })),
   );
-  const page = await context.newPage();
   await page.goto("/settings");
   await page.getByPlaceholder("DELETE").fill("DELETE");
   await page.getByRole("button", { name: "Delete account permanently" }).click();
@@ -61,7 +60,6 @@ test("X1 · deleting the account in settings also removes its sign-in user", asy
   // Signed out in the browser: settings sends the visitor to the login page.
   await page.goto("/settings");
   await expect(page).toHaveURL(/\/login/);
-  await context.close();
 
   // Signing in again with the same email: a new Auth user, nothing restored.
   await ensureUser(email);

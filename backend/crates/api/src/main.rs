@@ -54,6 +54,20 @@ enum AuthAdminError {
     Status(u16),
 }
 
+impl AuthAdminError {
+    /// Worth another try: the network or Supabase itself, not the request or
+    /// the key.
+    fn transient(&self) -> bool {
+        match self {
+            AuthAdminError::Unreachable(_) => true,
+            AuthAdminError::Status(s) => *s >= 500 || *s == 429,
+        }
+    }
+}
+
+/// Pauses before the 2nd and 3rd attempt of an Auth user delete.
+const AUTH_DELETE_BACKOFF_MS: [u64; 2] = [250, 1000];
+
 impl std::fmt::Display for AuthAdminError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -70,6 +84,8 @@ impl AuthAdmin {
             key: key.to_string(),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
+                // A redirect would carry the `apikey` header to another host.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("reqwest client"),
         }
@@ -98,8 +114,26 @@ impl AuthAdmin {
     /// Delete the Supabase Auth user `uid` for good (no soft delete), which
     /// also ends its sessions and removes its linked identities. A user that
     /// is already gone counts as deleted, so a retry after a partial failure
-    /// finishes the job.
+    /// finishes the job. Transient failures are retried twice with a short
+    /// pause before the error goes back to the caller.
     async fn delete_user(&self, uid: uuid::Uuid) -> Result<(), AuthAdminError> {
+        let mut attempt = 0;
+        loop {
+            match self.delete_user_once(uid).await {
+                Err(e) if e.transient() && attempt < AUTH_DELETE_BACKOFF_MS.len() => {
+                    tracing::warn!(error = %e, attempt, "auth user delete failed, retrying");
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        AUTH_DELETE_BACKOFF_MS[attempt],
+                    ))
+                    .await;
+                    attempt += 1;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    async fn delete_user_once(&self, uid: uuid::Uuid) -> Result<(), AuthAdminError> {
         let res = self
             .send(self.http.delete(self.user_url(uid)))
             .json(&serde_json::json!({ "should_soft_delete": false }))
@@ -129,11 +163,12 @@ impl AuthAdmin {
     }
 }
 
-/// A 404 from GoTrue's "no such user", not from a wrong URL or path.
+/// A 404 from GoTrue's "no such user", not from a wrong URL or path. The
+/// default error shape names it `error_code`; the 2024-01-01 API version `code`.
 async fn user_not_found(res: reqwest::Response) -> bool {
     res.json::<serde_json::Value>()
         .await
-        .is_ok_and(|b| b["error_code"] == "user_not_found")
+        .is_ok_and(|b| b["error_code"] == "user_not_found" || b["code"] == "user_not_found")
 }
 
 /// Per-key token-bucket rate limiter (in-memory). Smooths bursts and caps a
@@ -294,18 +329,23 @@ async fn build_app() -> anyhow::Result<Router> {
     }
 
     // Supabase auth configured → account deletion must also delete the sign-in
-    // user (#328), so the API refuses to start without a working admin key, for
-    // the same reason as above: the previous deployment keeps serving.
+    // user (#328), so the API refuses to start on a config error (missing vars,
+    // a key the admin API refuses), for the same reason as above: the previous
+    // deployment keeps serving. A Supabase outage is no config error: the API
+    // starts (ingest keeps working) and a delete answers 502 until Auth is back.
     let auth_admin = if check_sessions {
         let admin = AuthAdmin::from_env(|k| std::env::var(k).ok()).ok_or_else(|| {
             anyhow::anyhow!(
                 "SUPABASE_URL and SUPABASE_SECRET_KEY must be set to delete sign-in users"
             )
         })?;
-        admin
-            .probe()
-            .await
-            .map_err(|e| anyhow::anyhow!("SUPABASE_SECRET_KEY not accepted: {e}"))?;
+        match admin.probe().await {
+            Ok(()) => {}
+            Err(e) if e.transient() => {
+                tracing::warn!(error = %e, "auth admin API probe failed; starting anyway")
+            }
+            Err(e) => return Err(anyhow::anyhow!("SUPABASE_SECRET_KEY not accepted: {e}")),
+        }
         Some(Arc::new(admin))
     } else {
         None
@@ -2143,6 +2183,8 @@ async fn me(
 ///    admin API with the secret key: last, so a failure leaves a sign-in that
 ///    can retry, never data without a sign-in. Without Supabase auth
 ///    (`auth_admin` unset, self-hosted) there is no such user.
+/// 3. Once more the `users` row of that Supabase user, in case a parallel
+///    request recreated it between 1 and 2.
 ///
 /// Each step is idempotent: a retry after step 2 failed finds no rows (or the
 /// empty row its own sign-in just made) and an Auth user that may be gone.
@@ -2159,12 +2201,22 @@ async fn delete_me(
         .map_err(internal)?;
     if let Some(admin) = &st.auth_admin {
         admin.delete_user(supa_uid).await.map_err(|e| {
-            tracing::error!(error = %e, "account rows deleted, sign-in user not deleted");
+            // The Supabase user id (no email) lets an operator finish the job.
+            tracing::error!(error = %e, auth_user = %supa_uid,
+                "account rows deleted, sign-in user not deleted");
             (
                 StatusCode::BAD_GATEWAY,
                 "account deletion incomplete, try again".to_string(),
             )
         })?;
+        // A request of this user that ran between step 1 and 2 (another tab)
+        // passed the session check and made a new `users` row; the Auth user
+        // is gone now, so nothing can make another one.
+        sqlx::query("delete from users where supabase_user_id = $1")
+            .bind(supa_uid)
+            .execute(&st.db)
+            .await
+            .map_err(internal)?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2927,9 +2979,16 @@ mod tests {
         pub url: String,
         pub seen: Arc<Mutex<Vec<Seen>>>,
         pub reply: Arc<Mutex<(u16, serde_json::Value)>>,
+        pub on_request: OnRequest,
     }
 
+    /// SQL the mock runs on a pool before it answers (a parallel request).
+    type OnRequest = Arc<Mutex<Option<(PgPool, String)>>>;
+
     impl MockAuth {
+        pub fn run_before_answer(&self, pool: &PgPool, sql: &str) {
+            *self.on_request.lock().unwrap() = Some((pool.clone(), sql.to_string()));
+        }
         pub fn answer(&self, status: u16, body: serde_json::Value) {
             *self.reply.lock().unwrap() = (status, body);
         }
@@ -2949,10 +3008,18 @@ mod tests {
         use axum::response::IntoResponse;
         let seen = Arc::new(Mutex::new(Vec::new()));
         let reply = Arc::new(Mutex::new((status, body)));
-        let (s2, r2) = (seen.clone(), reply.clone());
+        let on_request: OnRequest = Arc::new(Mutex::new(None));
+        let (s2, r2, o2) = (seen.clone(), reply.clone(), on_request.clone());
         let app = Router::new().fallback(move |req: Request| {
-            let (seen, reply) = (s2.clone(), r2.clone());
+            let (seen, reply, on) = (s2.clone(), r2.clone(), o2.clone());
             async move {
+                let job = on.lock().unwrap().clone();
+                if let Some((pool, sql)) = job {
+                    sqlx::query(sqlx::AssertSqlSafe(sql))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
                 let (apikey, auth) = {
                     let h = |n: &str| {
                         req.headers()
@@ -2980,7 +3047,12 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        MockAuth { url, seen, reply }
+        MockAuth {
+            url,
+            seen,
+            reply,
+            on_request,
+        }
     }
 
     #[test]
@@ -3041,13 +3113,23 @@ mod tests {
             admin.delete_user(uid).await,
             Err(AuthAdminError::Status(404))
         ));
-        for s in [401, 403, 500, 503] {
+        // The 2024-01-01 API version's error shape.
+        mock.answer(
+            404,
+            serde_json::json!({"code": "user_not_found", "message": "User not found"}),
+        );
+        admin.delete_user(uid).await.unwrap();
+        // A refused key is not retried; an outage is, twice.
+        for (s, tries) in [(401, 1), (403, 1), (500, 3), (503, 3)] {
             mock.answer(s, serde_json::json!({"msg": "nope"}));
+            let before = mock.seen().len();
             assert!(
                 matches!(admin.delete_user(uid).await, Err(AuthAdminError::Status(x)) if x == s)
             );
+            assert_eq!(mock.seen().len() - before, tries, "{s}");
         }
-        // Nothing listens: unreachable, and the error text carries no URL.
+        // Nothing listens: unreachable (after the retries), and the error
+        // text carries no key.
         let gone = AuthAdmin::new("http://127.0.0.1:9", MOCK_KEY);
         let e = gone.delete_user(uid).await.unwrap_err();
         assert!(matches!(e, AuthAdminError::Unreachable(_)));
@@ -3065,10 +3147,16 @@ mod tests {
             seen[0].path,
             "/auth/v1/admin/users/00000000-0000-0000-0000-000000000000"
         );
-        // A publishable key (403), a wrong key (401), a found user (200).
+        // A publishable key (403), a wrong key (401), a found user (200):
+        // config errors. An outage (5xx, unreachable) is transient.
         for s in [401, 403, 200] {
             mock.answer(s, serde_json::json!({}));
-            assert!(admin.probe().await.is_err(), "{s}");
+            let e = admin.probe().await.unwrap_err();
+            assert!(!e.transient(), "{s}");
         }
+        mock.answer(503, serde_json::json!({}));
+        assert!(admin.probe().await.unwrap_err().transient());
+        let gone = AuthAdmin::new("http://127.0.0.1:9", MOCK_KEY);
+        assert!(gone.probe().await.unwrap_err().transient());
     }
 }

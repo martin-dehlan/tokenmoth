@@ -201,9 +201,10 @@ seen as `true` proves nothing (wrong hash or project).
   - At startup the API looks up a user id that never exists; a missing or refused key
     stops the start (`SUPABASE_SECRET_KEY not accepted …` or `… must be set …` in the
     log), and Render keeps the previous instance serving. Set the key on Render before
-    deploying a version that needs it.
-  - When the Auth call fails after the rows are gone, the API answers 502 and the
-    dashboard says to try again; a retry finishes the job (a user already gone counts as
-    deleted).
+    deploying a version that needs it. A Supabase outage at startup only logs a warning.
+  - The API tries the Auth delete three times. When it still fails after the rows are
+    gone, the API answers 502, logs `sign-in user not deleted` with the `auth_user` id,
+    and the dashboard says to try again; a retry finishes the job (a user already gone
+    counts as deleted). Without a retry, delete that id under Authentication → Users.
 - API keys are stored hashed and survive a dump/restore, so installed CLI hooks keep
   working after a cutover as long as the API URL stays the same.

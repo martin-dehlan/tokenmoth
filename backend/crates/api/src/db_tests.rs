@@ -1412,7 +1412,36 @@ async fn delete_me_reports_a_failed_auth_delete_and_a_retry_finishes() {
             0
         );
     }
-    assert_eq!(mock.seen().len(), 3);
+    // The failed call tried three times (an outage is retried), the retries once.
+    assert_eq!(mock.seen().len(), 5);
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn delete_me_removes_a_row_recreated_while_it_ran() {
+    use crate::tests::mock_auth;
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let mock = mock_auth(200, serde_json::json!({})).await;
+    let app = app_full(&db.pool, false, Some(&mock.url));
+    let sub = uuid::Uuid::new_v4();
+    let jwt = session_jwt(sub, None);
+    let (s, _) = call(&app, "GET", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::OK);
+    // Another tab's request lands between the row delete and the Auth call
+    // and makes the users row again (get_or_create_user).
+    mock.run_before_answer(
+        &db.pool,
+        &format!("insert into users (email, supabase_user_id) values ('tab@example.com', '{sub}')"),
+    );
+    let (s, _) = call(&app, "DELETE", "/v1/me", Some(&jwt), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let n: i64 = sqlx::query_scalar("select count(*) from users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "no row outlives the Auth user");
     db.drop_db().await;
 }
 
