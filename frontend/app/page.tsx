@@ -1,5 +1,7 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import RepoList from "@/components/RepoList";
+import SuggestedMerges from "@/components/SuggestedMerges";
 import RoiBadge from "@/components/RoiBadge";
 import ModelBreakdown from "@/components/ModelBreakdown";
 import TopRail from "@/components/TopRail";
@@ -14,6 +16,8 @@ import { verifiedAccessToken } from "@/lib/auth";
 import { getTimezone } from "@/lib/tz";
 
 export const dynamic = "force-dynamic";
+
+const REPOS_HEADING = "repositories";
 
 export default async function Dashboard(
   props: {
@@ -33,11 +37,10 @@ export default async function Dashboard(
 
   // Dashboard + budget are independent — fetch them in parallel. (Monthly
   // budget is window-independent: always the current calendar month.)
-  const [dashboard, budget, groups, suggestions] = await Promise.all([
+  const [dashboard, budget, groups] = await Promise.all([
     fetchDashboard(token, since, tz),
     fetchBudget(token),
     fetchRepoGroups(token),
-    fetchGroupSuggestions(token),
   ]);
   const { repos, series, models, trends, apiCostUsd, overheadByHook, mcpUsage, avgBaselineTokens, source, error } =
     dashboard;
@@ -183,7 +186,13 @@ export default async function Dashboard(
           {/* INSTRUMENTS */}
           <section id="instruments" className="px-4 sm:px-8 pt-7 pb-7 border-t border-hair">
             <div className="flex items-baseline justify-between mb-3">
-              <h2 className="text-[10px] uppercase tracking-label text-muted">repositories</h2>
+              <h2
+                id={REPOS_HEADING}
+                tabIndex={-1}
+                className="text-2xs uppercase tracking-label text-muted focus:outline-none"
+              >
+                repositories
+              </h2>
               <div className="flex items-center gap-3">
                 {ranked.length > 0 && (
                   <a
@@ -211,7 +220,13 @@ export default async function Dashboard(
               <RepoList
                 repos={ranked}
                 groups={live ? groups : []}
-                suggestions={live ? suggestions : []}
+                suggestions={
+                  live && (
+                    <Suspense fallback={null}>
+                      <Suggestions token={token} />
+                    </Suspense>
+                  )
+                }
               />
             )}
           </section>
@@ -241,6 +256,13 @@ export default async function Dashboard(
       </main>
     </>
   );
+}
+
+// Streams in after the page: the card is optional, so its query never holds up
+// the dashboard, and it starts only once the dashboard's own requests are done.
+async function Suggestions({ token }: { token: string }) {
+  const suggestions = await fetchGroupSuggestions(token);
+  return <SuggestedMerges suggestions={suggestions} returnFocusId={REPOS_HEADING} />;
 }
 
 function Annotation({

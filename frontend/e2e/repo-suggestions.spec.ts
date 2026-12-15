@@ -45,6 +45,7 @@ test.describe("suggested merges", () => {
     await card(page).getByRole("button", { name: `merge ${OTHER} into ${REPO}` }).click();
     await expect(card(page)).toHaveCount(0);
     await expect(row(page, REPO)).toContainText("grouped · 1 merged");
+    await expect(page.getByRole("heading", { name: "repositories" })).toBeFocused();
     await expect.soft(alerts(page)).toHaveCount(0);
     expect(await groupsOf(tokens().b)).toEqual([{ group: REPO, members: [OTHER] }]);
     await shot(page, "2-merged.png");
@@ -54,6 +55,7 @@ test.describe("suggested merges", () => {
     await page.goto("/");
     await card(page).getByRole("button", { name: /^dismiss/ }).click();
     await expect(card(page)).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "repositories" })).toBeFocused();
     await page.reload();
     await expect(row(page, OTHER)).toBeVisible();
     await page.waitForLoadState("networkidle");

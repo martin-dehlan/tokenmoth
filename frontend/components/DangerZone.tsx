@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { shownMessage, UserFacingError } from "@/lib/fetchError";
+import { DISMISSED_KEY } from "@/lib/repoGroups";
 
 // Account data export + deletion (GDPR Art. 15/20 + Art. 17, #116).
 export default function DangerZone() {
@@ -18,6 +19,11 @@ export default function DangerZone() {
       const r = await fetch("/api/account", { method: "DELETE" });
       if (r.status === 401) throw new UserFacingError("Your session expired. Sign in again, then retry.");
       if (r.status !== 204) throw new UserFacingError("Couldn't delete your account right now. Try again in a moment.");
+      try {
+        localStorage.removeItem(DISMISSED_KEY); // holds repo names
+      } catch {
+        /* storage blocked: nothing was stored */
+      }
       router.push("/");
       router.refresh();
     } catch (e) {

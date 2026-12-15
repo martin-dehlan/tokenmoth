@@ -8,6 +8,7 @@ import {
   matchesRepoQuery,
   groupErrorMessage,
   isBodilessStatus,
+  addDismissed,
   foldedRepos,
   suggestionId,
   parseDismissed,
@@ -94,6 +95,24 @@ test("suggestionId: same for any member order, new when a spelling is added", ()
   const id = (members) => suggestionId({ group: "a", members, reason: "" });
   assert.equal(id(["a", "A"]), id(["A", "a"]));
   assert.notEqual(id(["a", "A"]), id(["a", "A", "a-"]));
+});
+
+test("suggestionId: same when another spelling becomes the most used", () => {
+  const members = ["token-moth", "tokenmoth"];
+  assert.equal(
+    suggestionId({ group: "token-moth", members, reason: "" }),
+    suggestionId({ group: "tokenmoth", members, reason: "" }),
+  );
+});
+
+test("addDismissed: keeps ids of other accounts, no duplicates, capped", () => {
+  assert.deepEqual(addDismissed(["other/Other"], "a/A"), ["other/Other", "a/A"]);
+  assert.deepEqual(addDismissed(["a/A", "b/B"], "a/A"), ["b/B", "a/A"]);
+  const many = Array.from({ length: 200 }, (_, i) => `r${i}`);
+  const next = addDismissed(many, "new");
+  assert.equal(next.length, 200);
+  assert.equal(next[0], "r1");
+  assert.equal(next.at(-1), "new");
 });
 
 test("parseDismissed: bad or missing storage counts as nothing dismissed", () => {

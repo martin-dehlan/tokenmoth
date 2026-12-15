@@ -5,10 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import RepoBreaker from "./RepoBreaker";
 import RevealOnView from "./RevealOnView";
-import SuggestedMerges from "./SuggestedMerges";
 import { INSTRUMENT_COLORS } from "@/lib/format";
 import { mergeRepoGroup } from "@/lib/groupMutations";
-import type { GroupSuggestion, RepoUsage, RepoGroup } from "@/lib/types";
+import type { RepoUsage, RepoGroup } from "@/lib/types";
 import { shownMessage } from "@/lib/fetchError";
 import { planMerge, groupOf, matchesRepoQuery, MAX_MERGE_REPOS } from "@/lib/repoGroups";
 
@@ -19,11 +18,12 @@ const COLLAPSED = 5;
 export default function RepoList({
   repos,
   groups = [],
-  suggestions = [],
+  suggestions,
 }: {
   repos: RepoUsage[];
   groups?: RepoGroup[];
-  suggestions?: GroupSuggestion[];
+  /** The "suggested merges" card, hidden while picking repos by hand. */
+  suggestions?: React.ReactNode;
 }) {
   const router = useRouter();
   const [q, setQ] = useState("");
@@ -102,7 +102,7 @@ export default function RepoList({
 
   return (
     <>
-      {!selecting && <SuggestedMerges suggestions={suggestions} />}
+      {!selecting && suggestions}
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <input
           value={q}

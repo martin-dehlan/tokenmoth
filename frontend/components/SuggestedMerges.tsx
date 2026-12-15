@@ -4,15 +4,22 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { mergeRepoGroup } from "@/lib/groupMutations";
 import { shownMessage } from "@/lib/fetchError";
-import { foldedRepos, parseDismissed, suggestionId } from "@/lib/repoGroups";
+import { addDismissed, DISMISSED_KEY, foldedRepos, parseDismissed, suggestionId } from "@/lib/repoGroups";
 import type { GroupSuggestion } from "@/lib/types";
 
-const DISMISSED_KEY = "tm_dismissed_merges";
 const COLLAPSED = 3;
 
 // Repos that look like one project under different folder names (#230). Each
 // merge needs its own click; "dismiss" is remembered in this browser only.
-export default function SuggestedMerges({ suggestions }: { suggestions: GroupSuggestion[] }) {
+// `returnFocusId` is an element outside the card that takes the focus when the
+// last suggestion goes and the card with it.
+export default function SuggestedMerges({
+  suggestions,
+  returnFocusId,
+}: {
+  suggestions: GroupSuggestion[];
+  returnFocusId: string;
+}) {
   const router = useRouter();
   // null until localStorage is read, so a dismissed suggestion never flashes.
   const [dismissed, setDismissed] = useState<string[] | null>(null);
@@ -36,10 +43,15 @@ export default function SuggestedMerges({ suggestions }: { suggestions: GroupSug
   const visible = expanded ? open : open.slice(0, COLLAPSED);
   const pending = busy !== null || refreshing;
 
+  // The pressed button goes away with its row; without this, the focus would
+  // fall back to the top of the page.
+  function moveFocus() {
+    if (open.length > 1) heading.current?.focus();
+    else document.getElementById(returnFocusId)?.focus();
+  }
+
   function dismiss(id: string) {
-    // Ids that are no longer suggested are dropped, so the list stays short.
-    const current = suggestions.map(suggestionId);
-    const next = [...(dismissed ?? []).filter((d) => current.includes(d)), id];
+    const next = addDismissed(dismissed ?? [], id);
     setDismissed(next);
     setErr(null);
     try {
@@ -47,7 +59,7 @@ export default function SuggestedMerges({ suggestions }: { suggestions: GroupSug
     } catch {
       /* storage blocked */
     }
-    heading.current?.focus(); // the pressed button is gone
+    moveFocus();
   }
 
   async function merge(s: GroupSuggestion) {
@@ -55,6 +67,7 @@ export default function SuggestedMerges({ suggestions }: { suggestions: GroupSug
     setErr(null);
     try {
       await mergeRepoGroup(s.group, s.members);
+      moveFocus();
       startRefresh(() => router.refresh()); // the fresh data no longer holds this suggestion
     } catch (e) {
       setErr(shownMessage(e, "Couldn't merge right now. Try again."));
