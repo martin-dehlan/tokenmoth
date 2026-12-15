@@ -16,7 +16,8 @@ export async function shot(page: Page, name: string) {
     document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity),
   );
   const path = test.info().outputPath(name);
-  await page.screenshot({ path, fullPage: true });
+  // Runs are committed to a public repo: an API key never shows (onboarding).
+  await page.screenshot({ path, fullPage: true, mask: [page.getByText(/tm_\w{8,}/)] });
   await test.info().attach(name, { path, contentType: "image/png" });
 }
 

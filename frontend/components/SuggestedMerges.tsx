@@ -9,6 +9,15 @@ import type { GroupSuggestion } from "@/lib/types";
 
 const COLLAPSED = 3;
 
+/** null when storage is blocked: dismissing then lasts until the next load. */
+function readDismissed(): string[] | null {
+  try {
+    return parseDismissed(localStorage.getItem(DISMISSED_KEY));
+  } catch {
+    return null;
+  }
+}
+
 // Repos that look like one project under different folder names (#230). Each
 // merge needs its own click; "dismiss" is remembered in this browser only.
 // `returnFocusId` is an element outside the card that takes the focus when the
@@ -29,13 +38,7 @@ export default function SuggestedMerges({
   const [err, setErr] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
-  useEffect(() => {
-    try {
-      setDismissed(parseDismissed(localStorage.getItem(DISMISSED_KEY)));
-    } catch {
-      setDismissed([]); // storage blocked: dismissing lasts until the next load
-    }
-  }, []);
+  useEffect(() => setDismissed(readDismissed() ?? []), []);
 
   if (!dismissed) return null;
   const open = suggestions.filter((s) => !dismissed.includes(suggestionId(s)));
@@ -44,14 +47,17 @@ export default function SuggestedMerges({
   const pending = busy !== null || refreshing;
 
   // The pressed button goes away with its row; without this, the focus would
-  // fall back to the top of the page.
+  // fall back to the top of the page. Someone who moved on keeps their focus.
   function moveFocus() {
+    const at = document.activeElement;
+    if (at && at !== document.body && !heading.current?.parentElement?.contains(at)) return;
     if (open.length > 1) heading.current?.focus();
     else document.getElementById(returnFocusId)?.focus();
   }
 
   function dismiss(id: string) {
-    const next = addDismissed(dismissed ?? [], id);
+    // Read again: another tab may have dismissed something since.
+    const next = addDismissed(readDismissed() ?? dismissed ?? [], id);
     setDismissed(next);
     setErr(null);
     try {
@@ -79,7 +85,7 @@ export default function SuggestedMerges({
   return (
     <section
       aria-labelledby="suggested-merges"
-      className="mb-4 rounded-btn border border-line bg-surface px-3 py-3"
+      className="mt-4 rounded-btn border border-line bg-surface px-3 py-3"
     >
       <h3
         id="suggested-merges"

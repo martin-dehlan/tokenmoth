@@ -102,7 +102,6 @@ export default function RepoList({
 
   return (
     <>
-      {!selecting && suggestions}
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <input
           value={q}
@@ -217,6 +216,8 @@ export default function RepoList({
           )}
         </>
       )}
+      {/* Below the list: the card loads late and must not push rows away under the pointer. */}
+      {!selecting && suggestions}
     </>
   );
 }
