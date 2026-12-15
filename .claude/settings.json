@@ -35,5 +35,9 @@
         ]
       }
     ]
+  },
+  "permissions": {
+    "allow": ["Bash(bash scripts/ops_read.sh *)"],
+    "deny": ["Edit(scripts/ops_read.sh)", "Write(scripts/ops_read.sh)"]
   }
 }
