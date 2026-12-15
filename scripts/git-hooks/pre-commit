@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@733d6e6 (managed by skills/sync.sh, edit it there)
+# skills@eb445e2 (managed by skills/sync.sh, edit it there)
 # Pre-commit hook: block the commit if staged changes contain a secret.
 # Installed by `bash scripts/install-git-hooks.sh`.
 set -euo pipefail
@@ -49,7 +49,7 @@ guard_dir="${app:-$root}"
 if [ -f "$guard_dir/scripts/check_env.py" ]; then
   py=python3; case "$(command -v python3)" in ""|*/WindowsApps/*) py=python ;; esac   # Windows: python3 is a Store stub
   if ! "$py" -c 'import sys; sys.exit(sys.version_info[0] < 3)' >/dev/null 2>&1; then
-    echo "Env guard skipped: no Python 3 found (CI runs it). Install Python 3 to run it here." >&2
+    echo "Env guard skipped: no Python 3 found, and no workflow runs it on a PR. Install Python 3, then run: python3 scripts/check_env.py --tree" >&2
   else
     guard=0; said=$(cd "$guard_dir" || exit 2; "$py" scripts/check_env.py --tree </dev/null 2>&1) || guard=$?
     [ -z "$said" ] || printf '%s\n' "$said" >&2

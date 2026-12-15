@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# skills@d82f16f (managed by skills/sync.sh, edit it there)
+# skills@eb445e2 (managed by skills/sync.sh, edit it there)
 # Checks that secrets cannot reach git: scanner installed and wired up,
 # .gitignore covers the usual secret files, nothing sensitive is tracked,
 # and the history (or the branch) scans clean.
 #
 #   bash scripts/check_secrets.sh              # full history
-#   bash scripts/check_secrets.sh origin/main  # only commits since that ref (CI on PRs)
+#   bash scripts/check_secrets.sh origin/main  # only commits since that ref (before a push)
 #
 # Exit 1 on any "fail", 2 when the base ref does not exist. "warn" lines do not fail the run.
 #
@@ -211,14 +211,14 @@ if [ -z "${CI:-}" ]; then
   fi
 fi
 
-# 3. CI backstop. GitHub reads workflows from .github/workflows at the repo root only.
+# 3. Workflow backstop: release tags and by hand (Actions CI on PRs is off, #288). GitHub reads workflows from .github/workflows at the repo root only.
 runs_gitleaks() { grep -lqs gitleaks "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml 2>/dev/null; }
 if runs_gitleaks "$root"; then
-  ok "a CI workflow runs gitleaks"
+  ok "a workflow runs gitleaks (release tags, by hand)"
 elif [ -n "$prefix" ] && runs_gitleaks "$app"; then
   fail "${prefix}.github/workflows runs gitleaks, but GitHub ignores workflows outside .github/workflows at the repo root: move it there"
 else
-  fail "no CI workflow runs gitleaks (copy secret-scan.yml from the skills repo)"
+  fail "no workflow runs gitleaks (release tags, by hand; copy secret-scan.yml from the skills repo)"
 fi
 
 # 4. .gitignore covers secret files (pattern check, works whether or not the file exists)

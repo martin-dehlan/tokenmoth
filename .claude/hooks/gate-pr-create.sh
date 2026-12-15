@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# skills@d82f16f (managed by skills/sync.sh, edit it there)
-# PreToolUse (Bash, if Bash(gh *)): block `gh pr create` (and `gh pr new`, `gh -R o/r pr create`,
+# skills@eb445e2 (managed by skills/sync.sh, edit it there)
+# PreToolUse (Bash, if Bash(*gh*)): block `gh pr create` (and `gh pr new`, `gh -R o/r pr create`,
 # `gh pr -R o/r create`) until pr-reviewer has reviewed the commit that becomes the PR.
 #
 # Which commit: `--head <branch>` if given; else HEAD of the last `cd <dir>` before
 # `gh pr create` in the command (a worktree; `cd` at a line start counts too); else HEAD of the
-# working directory. A git verb that moves HEAD earlier in the same command (commit, pull, switch,
-# ...) is denied outright: the hook runs before the command, so it would judge the old commit.
+# working directory. Every `gh pr create` text in the command is judged, not just the first, and
+# each twice: as written and with "$(cat <<'X' ... X)" bodies blanked, so a quoted
+# `gh pr create --head x` or `-H x` in a body or an earlier command cannot pick the commit; all
+# must be reviewed (more than 16 calls, or arguments too long to read: denied; so is a $(...),
+# backtick or $'...' in the arguments other than such a body). A git verb that moves HEAD earlier in the
+# same command (commit, pull, switch, ...) is denied outright: the hook runs before the command,
+# so it would judge the old commit.
 # The whole command is code, as on main: `gh pr create` or a git verb anywhere in it counts,
 # also in quotes, comments and heredocs. Prose is skipped only when every simple command of the
 # input is one of these shapes or neutral commands, read word by word against an exact list (no
@@ -58,28 +63,43 @@
 # with parens, quotes, a backtick, a backslash or `#`), or in other prose. Accepted outright
 # denies: a body closed with `EOF)"` on one line, prose that quotes such a repro (a line `Xgh`
 # under a `<<'X'`), any heredoc body line that starts with its delimiter and goes on (`EOFs`), and
-# more than 8 heredoc delimiters in one command.
+# more than 8 heredoc delimiters in one command; `echo` or `printf` of a gh call without a file
+# redirect (`echo "next: gh pr create"`), which the settings filter Bash(*gh*) now sends here.
 # Markers live in the common git dir, one file per reviewed commit, so the main checkout and
 # every worktree see the same ones: <git-common-dir>/pr-reviews/<sha>, next to the report
 # reports/<sha>.md. The reviewer writes both through `pr_review.sh finish` (scripts/ of the skills
 # repo) when no [blocker] is open and the working tree is clean.
 # The user can override for one call with SKIP_PR_REVIEW=1 directly in front of the gh command.
 input=$(cat)
-# Cheap filter first: the settings run this hook for every gh command (if: Bash(gh *)). Loose on
+# Cheap filter first: the settings run this hook for every command holding gh (if: Bash(*gh*)). Loose on
 # purpose; Python decides. Plain substring tests only: an ordered pattern (*gh*pr*create*) is
 # cubic in bash 3.2 and took a minute on 16 KB of text dense in "gh" and "pr".
 case "$input" in *pr*) ;; *) exit 0 ;; esac
 case "$input" in *create*|*new*) ;; *) exit 0 ;; esac
+# The filter also sends github or "right new prompt": go on only when the command field holds gh
+# or gh.exe before a blank or a backslash (anything may come before it: a heredoc line `Xgh` runs
+# gh), and pr and create or new as words. Each tested on its own (one regex each, no order:
+# linear); a word may follow a JSON-escaped blank (\n, \t, \r, \f). Not the whole input: its
+# transcript_path holds "projects" and its description any prose. No command field: Python reads it.
+re_cmd='"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
+if [[ $input =~ $re_cmd ]]; then
+  cmd=${BASH_REMATCH[1]} pre='(^|[^[:alnum:]_]|\\[ntrf])'
+  re_gh='gh(\.exe)?([[:space:]\\]|$)' re_pr="${pre}pr([^[:alnum:]_.-]|\$)" re_cn="${pre}(create|new)([^[:alnum:]_-]|\$)"
+  [[ $cmd =~ $re_gh && $cmd =~ $re_pr && $cmd =~ $re_cn ]] || exit 0
+fi
 py=python3; case "$(command -v python3)" in ""|*/WindowsApps/*) py=python ;; esac   # Windows: python3 is a Store stub
 nopy='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"PR gate: no working python3/python found, so the review marker cannot be checked. Install Python, or put SKIP_PR_REVIEW=1 directly in front of gh if the user says so."}}'
 command -v "$py" >/dev/null || { printf '%s\n' "$nopy"; exit 0; }
 
-# One Python start: finds the gh call and prints four lines: verdict
-# (none|gate|moved|body53|toomany), dir, head branch (for moved: the git verb), and "body" when
-# a "$(cat <<'X'" body was read as code.
+# One Python start: finds the gh calls and prints NUL-ended fields: verdict
+# (none|gate|moved|body53|toomany|manycalls|toolong|subst), "body" when a "$(cat <<'X'" body was
+# read as code, then for moved the git verb, for gate a checkout and a --head branch per check
+# (empty: . and HEAD).
 IFS= read -r -d '' parse <<'PY'
 import json, os, re, sys
 cmd = json.load(sys.stdin).get("tool_input", {}).get("command", "")
+def out(*f):   # NUL-ended fields: a checkout path may hold a newline
+    sys.stdout.write("".join(x + "\0" for x in f)); sys.exit()
 
 # Everything is code, as on main: any `gh pr create` text is the call and any git verb before it
 # moves HEAD. Only the prose of the simple commands in the header's list is blanked to x in code
@@ -370,7 +390,7 @@ def read():
 
 b53 = body53()   # checked on the raw input, before any reading: denied whatever else it holds
 if b53:
-    print(f"{b53}\n\n\n"); sys.exit()
+    out(b53, "")
 try:
     read()
     for a, b in spans:   # read to the end, every command known: the listed prose is blanked
@@ -380,13 +400,13 @@ except Stop:
 code = "".join(code).replace("\\\r\n", "   ").replace("\\\n", "  ")   # a line continuation, as main
 # gh (bare or by path), flags (-R o/r, --repo=o/r), `pr`, flags again, then `create` or its alias `new`
 flags = r"(?:\s+(?:-R|--repo)(?:=|\s+)\S+|\s+-(?!R\b|-repo\b)[\w-]+(?:=\S+)?)*"   # disjoint: no backtracking blow-up
-calls = list(re.finditer(r"(?<![\w./~-])(?:[\w.~-]*/)*gh" + flags + r"\s+pr" + flags + r"\s+(?:create|new)(?![\w-])", code))
+calls = list(re.finditer(r"(?<![\w./~-])(?:[\w.~-]*/)*gh(?:\.exe)?" + flags + r"\s+pr" + flags + r"\s+(?:create|new)(?![\w-])", code))
 # The override counts for the gh call it stands in front of, not for another command in the line.
 # Only the 400 characters before each call are searched: the whole prefix per call was quadratic.
 skip = re.compile(r"(?<![^\s;&|(])SKIP_PR_REVIEW=1\s+(?:\w+=\S*\s+)*$")
 calls = [m for m in calls if not skip.search(code, max(0, m.start() - 400), m.start())]
 if not calls:
-    print("none\n\n\n"); sys.exit()
+    out("none", "")
 # A commit, pull or branch switch before gh: the hook runs first and would judge the old HEAD.
 gflags = r"(?:\s+-[Cc]\s+\S+|\s+--(?:git-dir|work-tree|namespace)\s+(?!-)\S+|\s+-(?![Cc]\s|-(?:git-dir|work-tree|namespace)\s)[\w-]+(?:=\S+)?)*"
 # `checkout -b x` / `switch -c x` without a start point make a branch at the same commit: no move.
@@ -397,37 +417,116 @@ for mv in re.finditer(r"(?<![\w./~-])(?:[\w.~-]*/)*git" + gflags +
                       code[:calls[-1].start()]):
     if mv.group(1) in ("checkout", "switch") and newbranch.match(cmd, mv.end()):
         continue
-    print(f"moved\n\n{mv.group(1)}\n{'body' if hint else ''}"); sys.exit()
-m = calls[0]
-post = cmd[m.end():]
-d = ""
-for c in re.finditer(r"(?:^|[;&|(])[ \t]*cd[ \t]+", code[:m.start()], re.M):   # a line start counts
-    v = re.match(r"\"[^\"]+\"|'[^']+'|[^\s;&|)]+", cmd[c.end():])
-    if v:
-        d = v.group()
-if d:
-    d = d.strip("\"'")
-    d = os.path.expanduser(d.replace("$HOME", os.path.expanduser("~")))
-# --head is looked for outside quoted text (a "-H" in the --body is prose) and in this command only.
-bare = re.sub(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", lambda q: "x" * len(q.group()), code[m.end():], flags=re.S)
-end = re.search(r"[;&|)\n]|(?:^|\s)#", bare)   # a shell comment ends the command too
-if end:
-    bare, post = bare[:end.start()], post[:end.start()]
-head = ""
-h = re.search(r"(?:^|\s)(?:--head|-H)(?:=|\s+)", bare)
-if h:
-    v = re.match(r"\"[^\"]+\"|'[^']+'|\S+", post[h.end():])
-    head = v.group().strip("\"'").split(":")[-1] if v else ""
-print(f"gate\n{d}\n{head}\n{'body' if hint else ''}")
+    out("moved", "body" if hint else "", mv.group(1))
+BODYDOC = re.compile(r"\"\$\(cat[ \t]+<<(-?)[ \t]*" + NAME + r"[ \t]*\n")
+def unbody(s):  # each "$(cat <<'X' ... X )" span blanked to x (same length): its text is no flag
+    out, i = list(s), 0
+    while True:
+        b = BODYDOC.search(s, i)
+        if not b:
+            return "".join(out)
+        w = b.group(2) or b.group(3) or b.group(4)
+        z = re.compile(r"(?m)^" + (r"\t*" if b.group(1) else "") + re.escape(w) + r"$").search(s, b.end())
+        if not z:
+            return "".join(out)
+        t = BODYEND.match(s, z.end())
+        e = t.end() if t else z.end()
+        out[b.start():e] = "x" * (e - b.start()); i = e
+CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+", re.M)   # a line start counts
+CDARG = re.compile(r"\"[^\"]+\"|'[^']+'|[^\s;&|)]+")
+STOP = re.compile(r"[\"';&|)\n#]")   # a quote, or what may end a command
+import bisect
+def reading(text):  # one linear pass over text: its cd targets and where each "..." closes
+    cds = []
+    for c in CD.finditer(text):
+        v = CDARG.match(cmd, c.end())
+        if v:
+            d = v.group().strip("\"'")
+            cds.append((c.start(), os.path.expanduser(d.replace("$HOME", os.path.expanduser("~")))))
+    # dq[k]: the closing " of a "..." whose text starts at pos[k] or later (-1: never closes), as
+    # "(?:[^"\\]|\\.)*" reads it; filled right to left, so an unclosed " costs no rescan.
+    pos = [m.start() for m in re.finditer(r"[\"\\]", text)]
+    dq = [-1] * len(pos)
+    for k in range(len(pos) - 1, -1, -1):
+        j = pos[k]
+        if text[j] == '"':
+            dq[k] = j
+        elif j + 1 < len(text) and text[j + 1] != "\n":   # \. : . is no newline
+            n = bisect.bisect_left(pos, j + 2, k + 1)
+            dq[k] = dq[n] if n < len(pos) else -1
+    return text, cds, pos, dq, text.rfind("'")
+steps = [0]
+def target(r, m):  # (checkout, --head branch, $( in the arguments) of the call m in a reading r
+    text, cds, pos, dq, lastsq = r
+    d = ""
+    for at, v in cds:   # the last cd before the call
+        if at >= m.start():
+            break
+        d = v
+    # --head is looked for outside quoted text (a "-H" in the --body is prose) and in this command
+    # only: up to the first ; & | ) newline or comment outside quotes. Every step jumps a quote or
+    # stops; all calls together get a fixed number of steps.
+    spans, i, end = [], m.end(), len(text)
+    while True:
+        steps[0] += 1
+        if steps[0] > 100000:
+            out("toolong", "")
+        t = STOP.search(text, i)
+        if not t:
+            break
+        k = t.start(); ch = text[k]
+        if ch == '"':
+            n = bisect.bisect_left(pos, k + 1)
+            c = dq[n] if n < len(pos) else -1
+            if c >= 0:
+                spans.append((k, c + 1)); i = c + 1; continue
+        elif ch == "'":
+            if k < lastsq:
+                c = text.find("'", k + 1)
+                spans.append((k, c + 1)); i = c + 1; continue
+        elif ch != "#" or k == 0 or text[k - 1].isspace():
+            end = k; break
+        i = k + 1
+    parts, at = [], m.end()
+    for a, b in spans:
+        parts += [text[at:a], "x" * (b - a)]; at = b
+    bare = "".join(parts) + text[at:end]
+    post = cmd[m.end():end]
+    head = ""
+    # -H takes a glued value too (-Hfix/x), as pflag reads a shorthand flag, and follows the
+    # on/off flags -d -e -f -w in one cluster
+    h = re.search(r"(?:^|\s)(?:--head(?:=|\s+)|-[defw]*H(?:=|\s*))", bare)   # -fH x: run together
+    if h:
+        v = re.match(r"\"[^\"]+\"|'[^']+'|\S+", post[h.end():])
+        head = v.group().strip("\"'").split(":")[-1] if v else ""
+    a = text[m.end():end]   # $'...' too: there \' does not end the string, the walk would stop early
+    return d, head, "$(" in a or "`" in a or "$'" in a
+# Every call is judged, each read twice: as is, and with "$(cat <<'X'" bodies blanked. A body read
+# as code may hold a quoted "gh pr create --head x" or "curl -H x"; either reading can be the one
+# the shell runs, so both must name a reviewed commit. No text picks one call or one reading.
+# Other command substitution in the arguments (--title "$(printf '"')" --head x) can hide a flag
+# from both readings: denied.
+if len(calls) > 16:
+    out("manycalls", "")   # a fixed count keeps the per-call work small
+readings = (reading(code), reading(unbody(code)))
+checks = []
+for m in calls:
+    for second, r in enumerate(readings):
+        c = target(r, m)
+        if second and c[2]:
+            out("subst", "")
+        if c[:2] not in checks:
+            checks.append(c[:2])
+out("gate", "body" if hint else "", *[f for c in checks for f in c])
 PY
-{ IFS= read -r verdict; IFS= read -r dir; IFS= read -r branch; IFS= read -r hint; } < <(printf '%s' "$input" | "$py" -c "$parse" 2>/dev/null)
-verdict=${verdict%$'\r'}; dir=${dir%$'\r'}; branch=${branch%$'\r'}; hint=${hint%$'\r'}
+f=()
+while IFS= read -r -d '' x; do f+=("$x"); done < <(printf '%s' "$input" | "$py" -c "$parse" 2>/dev/null)
+verdict=${f[0]:-}; hint=${f[1]:-}
 case "$verdict" in
   none) exit 0 ;;
-  gate|moved|body53|toomany) ;;
+  gate|moved|body53|toomany|manycalls|toolong|subst) ;;
   *) printf '%s\n' "$nopy"; exit 0 ;;   # Python is there but did not run (a Store stub): fail closed
 esac
-[ -n "$dir" ] || dir=.
 
 deny() {
   "$py" -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":sys.argv[1]}}))' "$1"
@@ -441,13 +540,24 @@ body=""
   deny "PR gate: a line in a heredoc body starts with its delimiter and goes on (like X) or Xtext); in \"\$(cat <<'X'\" bash 5.3 ends the body there and runs the rest of that line as a command. Write the text to a .md file in one command and pass it with --body-file or git commit -F in the next, or change that line."
 [ "$verdict" = toomany ] &&
   deny "PR gate: more than 8 different heredoc delimiters in one command; the gate does not read that many. Split the command, or write the text to .md files and pass them with --body-file or git commit -F."
+[ "$verdict" = manycalls ] &&
+  deny "PR gate: more than 16 gh pr create calls or mentions in one command; the gate does not judge that many. Run gh pr create as its own command, and pass text that names it with --body-file or a .md file."
+[ "$verdict" = toolong ] &&
+  deny "PR gate: the arguments of gh pr create are too long or hold too many quotes to judge. Run gh pr create as its own command, and pass long text with --body-file or a .md file."
+[ "$verdict" = subst ] &&
+  deny "PR gate: gh pr create has a \$(...), backtick or \$'...' in its arguments (other than a \"\$(cat <<'EOF' ... EOF)\" body), which can hide which branch it opens. Pass the text literally, with --body-file or a .md file."
 [ "$verdict" = moved ] &&
-  deny "PR gate: git $branch runs before gh pr create in the same command, so the commit that becomes the PR is not the one checked here. Commit first, review that commit, then run gh pr create as its own command.$body Override only if the user says so: put SKIP_PR_REVIEW=1 directly in front of gh."
-[ -d "$dir" ] || deny "PR gate: cannot find the checkout '$dir' named by cd in the command. Run gh pr create from the worktree of the branch."
-sha=$(git -C "$dir" rev-parse --verify -q "${branch:-HEAD}^{commit}" 2>/dev/null) ||
-  deny "PR gate: cannot resolve '${branch:-HEAD}' in $dir. Push the branch from its worktree and run gh pr create there.$body"
-common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
-# the report beside the marker: a marker alone was not written by pr_review.sh finish
-[ -n "$common" ] && [ -f "$common/pr-reviews/$sha" ] && [ -f "$common/pr-reviews/reports/$sha.md" ] && exit 0
-
-deny "No pr-reviewer run for ${branch:-HEAD} (${sha:0:8}) in $dir. Run the pr-reviewer agent on that checkout first; it records the review. Override only if the user says so: put SKIP_PR_REVIEW=1 directly in front of gh."
+  deny "PR gate: git ${f[2]} runs before gh pr create in the same command, so the commit that becomes the PR is not the one checked here. Commit first, review that commit, then run gh pr create as its own command.$body Override only if the user says so: put SKIP_PR_REVIEW=1 directly in front of gh."
+# every check must name a reviewed commit: each gh pr create call, each reading of its text
+i=2
+while [ "$i" -lt "${#f[@]}" ]; do
+  dir=${f[$i]:-.}; branch=${f[$((i + 1))]:-}; i=$((i + 2))
+  [ -d "$dir" ] || deny "PR gate: cannot find the checkout '$dir' named by cd in the command. Run gh pr create from the worktree of the branch."
+  sha=$(git -C "$dir" rev-parse --verify -q "${branch:-HEAD}^{commit}" 2>/dev/null) ||
+    deny "PR gate: cannot resolve '${branch:-HEAD}' in $dir. Push the branch from its worktree and run gh pr create there.$body"
+  common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  # the report beside the marker: a marker alone was not written by pr_review.sh finish
+  [ -n "$common" ] && [ -f "$common/pr-reviews/$sha" ] && [ -f "$common/pr-reviews/reports/$sha.md" ] && continue
+  deny "No pr-reviewer run for ${branch:-HEAD} (${sha:0:8}) in $dir. Run the pr-reviewer agent on that checkout first; it records the review.$body Override only if the user says so: put SKIP_PR_REVIEW=1 directly in front of gh."
+done
+exit 0
