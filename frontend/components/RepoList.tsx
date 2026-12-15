@@ -5,9 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import RepoBreaker from "./RepoBreaker";
 import RevealOnView from "./RevealOnView";
+import SuggestedMerges from "./SuggestedMerges";
 import { INSTRUMENT_COLORS } from "@/lib/format";
 import { mergeRepoGroup } from "@/lib/groupMutations";
-import type { RepoUsage, RepoGroup } from "@/lib/types";
+import type { GroupSuggestion, RepoUsage, RepoGroup } from "@/lib/types";
 import { shownMessage } from "@/lib/fetchError";
 import { planMerge, groupOf, matchesRepoQuery, MAX_MERGE_REPOS } from "@/lib/repoGroups";
 
@@ -15,7 +16,15 @@ type Sort = "tokens" | "sessions" | "recent";
 
 const COLLAPSED = 5;
 
-export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; groups?: RepoGroup[] }) {
+export default function RepoList({
+  repos,
+  groups = [],
+  suggestions = [],
+}: {
+  repos: RepoUsage[];
+  groups?: RepoGroup[];
+  suggestions?: GroupSuggestion[];
+}) {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("tokens");
@@ -93,6 +102,7 @@ export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; g
 
   return (
     <>
+      {!selecting && <SuggestedMerges suggestions={suggestions} />}
       <div className="flex flex-wrap items-center gap-2 mb-3">
         <input
           value={q}

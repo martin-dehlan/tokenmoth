@@ -8,6 +8,9 @@ import {
   matchesRepoQuery,
   groupErrorMessage,
   isBodilessStatus,
+  foldedRepos,
+  suggestionId,
+  parseDismissed,
   MAX_MERGE_REPOS,
 } from "./repoGroups.ts";
 
@@ -80,4 +83,22 @@ test("groupErrorMessage never echoes server text", () => {
     assert.ok(!m.includes(String(s)), m);
   }
   assert.match(groupErrorMessage(500, "unmerge"), /unmerge/);
+});
+
+test("foldedRepos: leaves out the repo the group is named after", () => {
+  assert.deepEqual(foldedRepos({ group: "a", members: ["a", "A"], reason: "" }), ["A"]);
+  assert.deepEqual(foldedRepos({ group: "g", members: ["A"], reason: "" }), ["A"]);
+});
+
+test("suggestionId: same for any member order, new when a spelling is added", () => {
+  const id = (members) => suggestionId({ group: "a", members, reason: "" });
+  assert.equal(id(["a", "A"]), id(["A", "a"]));
+  assert.notEqual(id(["a", "A"]), id(["a", "A", "a-"]));
+});
+
+test("parseDismissed: bad or missing storage counts as nothing dismissed", () => {
+  assert.deepEqual(parseDismissed(null), []);
+  assert.deepEqual(parseDismissed("{oops"), []);
+  assert.deepEqual(parseDismissed('{"a":1}'), []);
+  assert.deepEqual(parseDismissed('["x",1]'), ["x"]);
 });

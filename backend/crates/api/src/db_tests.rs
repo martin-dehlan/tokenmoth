@@ -721,6 +721,12 @@ async fn repo_groups_reject_unauthenticated() {
     for (method, uri, token) in [
         ("GET", "/v1/repo-groups", None),
         ("GET", "/v1/repo-groups", Some("tm_not_a_real_key")),
+        ("GET", "/v1/repo-groups/suggestions", None),
+        (
+            "GET",
+            "/v1/repo-groups/suggestions",
+            Some("tm_not_a_real_key"),
+        ),
         ("POST", "/v1/repo-groups", None),
         ("POST", "/v1/repo-groups", Some("tm_not_a_real_key")),
         ("DELETE", "/v1/repo-groups/g", None),
@@ -864,6 +870,81 @@ async fn repo_groups_validate_names_and_block_chains() {
             vec!["TokenMoth".to_string(), "token-moth".to_string()]
         )]
     );
+    db.drop_db().await;
+}
+
+// ---- #230: GET /v1/repo-groups/suggestions -----------------------------------
+
+#[tokio::test]
+async fn suggestions_are_read_only_per_user_and_applied_by_a_normal_merge() {
+    let Some((db, app, key, jwt)) = crud_fixture().await else {
+        return;
+    };
+    let user: uuid::Uuid = sqlx::query_scalar("select user_id from token_logs limit 1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    for repo in ["token-moth", "unknown", "Unknown", "other"] {
+        insert_session(&db.pool, user, repo, 10).await;
+    }
+    // Another account's spelling never shows up.
+    let stranger = insert_user(&db.pool, "stranger@test.local").await;
+    insert_session(&db.pool, stranger, "TOKENMOTH", 10).await;
+
+    let uri = "/v1/repo-groups/suggestions";
+    let (s, v) = call(&app, "GET", uri, Some(&key), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        v,
+        serde_json::json!([{
+            "proposed_group": "token-moth",
+            "members": ["token-moth", "TokenMoth", "tokenmoth"],
+            "reason": REASON_SAME_NAME,
+        }])
+    );
+    let (s, web) = call(&app, "GET", uri, Some(&jwt), None).await;
+    assert_eq!((s, &web), (StatusCode::OK, &v));
+    let n: i64 = sqlx::query_scalar("select count(*) from repo_aliases")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "reading suggestions stores nothing");
+
+    let merge = serde_json::json!({ "group": v[0]["proposed_group"], "repos": v[0]["members"] });
+    let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&key), Some(merge)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = call(&app, "GET", uri, Some(&key), None).await;
+    assert_eq!(v, serde_json::json!([]), "grouped repos are not suggested");
+
+    // A new spelling joins the group that already covers the name.
+    insert_session(&db.pool, user, "token_moth", 10).await;
+    let (_, v) = call(&app, "GET", uri, Some(&key), None).await;
+    assert_eq!(v[0]["proposed_group"], "token-moth");
+    assert_eq!(v[0]["members"], serde_json::json!(["token_moth"]));
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn a_group_named_suggestions_can_still_be_deleted() {
+    let Some((db, app, key, _jwt)) = crud_fixture().await else {
+        return;
+    };
+    let uri = "/v1/repo-groups/suggestions";
+    let body = serde_json::json!({ "group": "suggestions", "repos": ["tokenmoth", "token-moth"] });
+    let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&key), Some(body)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let member = format!("{uri}?member=tokenmoth");
+    let (s, _) = call(&app, "DELETE", &member, Some(&key), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = call(&app, "GET", "/v1/repo-groups", Some(&key), None).await;
+    assert_eq!(
+        groups(&v),
+        [("suggestions".to_string(), vec!["token-moth".to_string()])]
+    );
+    let (s, _) = call(&app, "DELETE", uri, Some(&key), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = call(&app, "DELETE", uri, Some(&key), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
     db.drop_db().await;
 }
 

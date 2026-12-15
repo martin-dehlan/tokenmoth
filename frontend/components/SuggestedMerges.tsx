@@ -1,0 +1,135 @@
+"use client";
+
+import { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { mergeRepoGroup } from "@/lib/groupMutations";
+import { shownMessage } from "@/lib/fetchError";
+import { foldedRepos, parseDismissed, suggestionId } from "@/lib/repoGroups";
+import type { GroupSuggestion } from "@/lib/types";
+
+const DISMISSED_KEY = "tm_dismissed_merges";
+const COLLAPSED = 3;
+
+// Repos that look like one project under different folder names (#230). Each
+// merge needs its own click; "dismiss" is remembered in this browser only.
+export default function SuggestedMerges({ suggestions }: { suggestions: GroupSuggestion[] }) {
+  const router = useRouter();
+  // null until localStorage is read, so a dismissed suggestion never flashes.
+  const [dismissed, setDismissed] = useState<string[] | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [refreshing, startRefresh] = useTransition();
+  const [err, setErr] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    try {
+      setDismissed(parseDismissed(localStorage.getItem(DISMISSED_KEY)));
+    } catch {
+      setDismissed([]); // storage blocked: dismissing lasts until the next load
+    }
+  }, []);
+
+  if (!dismissed) return null;
+  const open = suggestions.filter((s) => !dismissed.includes(suggestionId(s)));
+  if (open.length === 0) return null;
+  const visible = expanded ? open : open.slice(0, COLLAPSED);
+  const pending = busy !== null || refreshing;
+
+  function dismiss(id: string) {
+    // Ids that are no longer suggested are dropped, so the list stays short.
+    const current = suggestions.map(suggestionId);
+    const next = [...(dismissed ?? []).filter((d) => current.includes(d)), id];
+    setDismissed(next);
+    setErr(null);
+    try {
+      localStorage.setItem(DISMISSED_KEY, JSON.stringify(next));
+    } catch {
+      /* storage blocked */
+    }
+    heading.current?.focus(); // the pressed button is gone
+  }
+
+  async function merge(s: GroupSuggestion) {
+    setBusy(suggestionId(s));
+    setErr(null);
+    try {
+      await mergeRepoGroup(s.group, s.members);
+      startRefresh(() => router.refresh()); // the fresh data no longer holds this suggestion
+    } catch (e) {
+      setErr(shownMessage(e, "Couldn't merge right now. Try again."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section
+      aria-labelledby="suggested-merges"
+      className="mb-4 rounded-btn border border-line bg-surface px-3 py-3"
+    >
+      <h3
+        id="suggested-merges"
+        ref={heading}
+        tabIndex={-1}
+        className="text-2xs uppercase tracking-label text-muted focus:outline-none"
+      >
+        suggested merges
+      </h3>
+      <p className="mt-1 text-ui text-faint">These may be the same project. Nothing is merged until you choose.</p>
+      <ul className="mt-2 divide-y divide-hair">
+        {visible.map((s) => {
+          const id = suggestionId(s);
+          const names = foldedRepos(s).join(", ");
+          return (
+            <li key={id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2">
+              <div className="min-w-0 flex-1 basis-48">
+                <div className="break-words text-ui text-muted">
+                  <span className="font-mono text-ink">{names}</span> into{" "}
+                  <span className="font-mono text-ink">{s.group}</span>
+                </div>
+                <div className="text-2xs text-faint">{s.reason}</div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => merge(s)}
+                  disabled={pending}
+                  aria-busy={busy === id}
+                  aria-label={`merge ${names} into ${s.group}`}
+                  className="btn text-accent hover:text-ink disabled:opacity-40"
+                >
+                  {busy === id ? "merging…" : "merge"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dismiss(id)}
+                  disabled={pending}
+                  aria-label={`dismiss the suggestion for ${s.group}`}
+                  className="btn text-muted hover:text-ink disabled:opacity-40"
+                >
+                  dismiss
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {open.length > COLLAPSED && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="mt-1 text-2xs tracking-label text-muted hover:text-ink transition-colors rounded-btn focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          {expanded ? "show less" : `show ${open.length - COLLAPSED} more`}
+        </button>
+      )}
+      {err && (
+        <div role="alert" className="mt-2 text-ui text-warn">
+          {err}
+        </div>
+      )}
+    </section>
+  );
+}

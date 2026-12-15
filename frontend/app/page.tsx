@@ -7,7 +7,7 @@ import AnnotatedChart from "@/components/AnnotatedChart";
 import Optimizer from "@/components/Optimizer";
 import Landing from "@/components/Landing";
 import BudgetBanner from "@/components/BudgetBanner";
-import { fetchDashboard, fetchBudget, fetchRepoGroups } from "@/lib/data";
+import { fetchDashboard, fetchBudget, fetchGroupSuggestions, fetchRepoGroups } from "@/lib/data";
 import { fmtTokens, fmtUsd, fmtChartLabel, padSeriesToWindow, chartUnitLabel, distinctDays } from "@/lib/format";
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
 import { verifiedAccessToken } from "@/lib/auth";
@@ -33,10 +33,11 @@ export default async function Dashboard(
 
   // Dashboard + budget are independent — fetch them in parallel. (Monthly
   // budget is window-independent: always the current calendar month.)
-  const [dashboard, budget, groups] = await Promise.all([
+  const [dashboard, budget, groups, suggestions] = await Promise.all([
     fetchDashboard(token, since, tz),
     fetchBudget(token),
     fetchRepoGroups(token),
+    fetchGroupSuggestions(token),
   ]);
   const { repos, series, models, trends, apiCostUsd, overheadByHook, mcpUsage, avgBaselineTokens, source, error } =
     dashboard;
@@ -207,7 +208,11 @@ export default async function Dashboard(
                 </Link>
               </div>
             ) : (
-              <RepoList repos={ranked} groups={live ? groups : []} />
+              <RepoList
+                repos={ranked}
+                groups={live ? groups : []}
+                suggestions={live ? suggestions : []}
+              />
             )}
           </section>
 

@@ -144,6 +144,22 @@ enum GroupCmd {
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
     },
+    /// Suggest groups for repos whose names differ only in case or separators
+    /// (`token-moth`, `TokenMoth`). Changes nothing unless you pass --apply.
+    Auto {
+        /// Ask y/N for each suggestion and merge the ones you accept.
+        #[arg(long)]
+        apply: bool,
+        /// With --apply: accept every suggestion without asking.
+        #[arg(long, requires = "apply")]
+        yes: bool,
+        /// API key (default: $TOKENMOTH_API_KEY, then ~/.tokenmoth/credentials).
+        #[arg(long)]
+        key: Option<String>,
+        /// API base URL, e.g. http://localhost:8080 for a local stack.
+        #[arg(long, default_value = DEFAULT_API)]
+        api_url: String,
+    },
     /// Unmerge a group (split members back), or pull one repo out with --member.
     Rm {
         /// Group name to remove.
@@ -934,21 +950,32 @@ fn cmd_group(action: &GroupCmd) -> anyhow::Result<()> {
         }
         GroupCmd::Add { repos, group, key, api_url } => {
             let key = need_key(key.as_deref())?;
-            let body = serde_json::json!({ "group": group, "repos": repos });
+            merge_group(&client, api_url, &key, group, repos)
+        }
+        GroupCmd::Auto { apply, yes, key, api_url } => {
+            let key = need_key(key.as_deref())?;
             let res = client
-                .post(format!("{}/v1/repo-groups", api_url.trim_end_matches('/')))
+                .get(format!("{}/v1/repo-groups/suggestions", api_url.trim_end_matches('/')))
                 .bearer_auth(&key)
-                .json(&body)
                 .send()?;
-            check(res)?;
-            // The server skips a repo named like the group (it folds in anyway).
-            let mut members: Vec<&str> = Vec::new();
-            for r in repos.iter().map(|r| r.trim()) {
-                if !r.is_empty() && r != group.trim() && !members.contains(&r) {
-                    members.push(r);
+            let suggestions: Vec<GroupSuggestion> = check(res)?.json()?;
+            if suggestions.is_empty() {
+                println!("no suggestions: no ungrouped repos with matching names");
+                return Ok(());
+            }
+            let mut merged = 0;
+            for s in &suggestions {
+                println!("{}", suggestion_line(s));
+                if *apply && (*yes || confirm("  merge these?")) {
+                    merge_group(&client, api_url, &key, &s.proposed_group, &s.members)?;
+                    merged += 1;
                 }
             }
-            println!("merged into `{}`: {}", group.trim(), members.join(", "));
+            if *apply {
+                println!("merged {merged} of {} suggestion(s)", suggestions.len());
+            } else {
+                println!("nothing changed. Run `tokenmoth group auto --apply` to choose which to merge.");
+            }
             Ok(())
         }
         GroupCmd::Rm { group, member, key, api_url } => {
@@ -971,6 +998,48 @@ fn cmd_group(action: &GroupCmd) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// POST one merge and print what was folded.
+fn merge_group(
+    client: &reqwest::blocking::Client,
+    api_url: &str,
+    key: &str,
+    group: &str,
+    repos: &[String],
+) -> anyhow::Result<()> {
+    let body = serde_json::json!({ "group": group, "repos": repos });
+    let res = client
+        .post(format!("{}/v1/repo-groups", api_url.trim_end_matches('/')))
+        .bearer_auth(key)
+        .json(&body)
+        .send()?;
+    check(res)?;
+    // The server skips a repo named like the group (it folds in anyway).
+    let mut members: Vec<&str> = Vec::new();
+    for r in repos.iter().map(|r| r.trim()) {
+        if !r.is_empty() && r != group.trim() && !members.contains(&r) {
+            members.push(r);
+        }
+    }
+    println!("merged into `{}`: {}", group.trim(), members.join(", "));
+    Ok(())
+}
+
+/// One entry of `GET /v1/repo-groups/suggestions` (#230).
+#[derive(serde::Deserialize)]
+struct GroupSuggestion {
+    proposed_group: String,
+    members: Vec<String>,
+    reason: String,
+}
+
+/// Same shape as a `group list` line. The group's own name is not repeated as
+/// a member.
+fn suggestion_line(s: &GroupSuggestion) -> String {
+    let members: Vec<&str> =
+        s.members.iter().map(String::as_str).filter(|m| *m != s.proposed_group).collect();
+    format!("{}  ←  {}  ({})", s.proposed_group, members.join(", "), s.reason)
 }
 
 #[derive(serde::Deserialize)]
@@ -2184,11 +2253,94 @@ mod tests {
     }
 
     #[test]
+    fn group_auto_is_read_only_by_default_and_yes_needs_apply() {
+        let flags = |args: &[&str]| match parse(args).unwrap().cmd {
+            Cmd::Group { action: GroupCmd::Auto { apply, yes, .. } } => (apply, yes),
+            _ => panic!("expected group auto"),
+        };
+        assert_eq!(flags(&["group", "auto"]), (false, false));
+        assert_eq!(flags(&["group", "auto", "--apply"]), (true, false));
+        assert_eq!(flags(&["group", "auto", "--apply", "--yes"]), (true, true));
+        assert!(parse(&["group", "auto", "--yes"]).is_err());
+    }
+
+    /// Serve one canned reply per request; returns the base URL and the request
+    /// lines seen.
+    fn stub_api(replies: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for body in replies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut sent = vec![0; len];
+                reader.read_exact(&mut sent).unwrap();
+                seen.push(format!("{} {}", first.trim(), String::from_utf8(sent).unwrap()));
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        (url, seen)
+    }
+
+    const SUGGESTION: &str =
+        r#"[{"proposed_group":"moth","members":["moth","Moth"],"reason":"same name"}]"#;
+
+    fn run_auto(api_url: String, apply: bool) -> anyhow::Result<()> {
+        cmd_group(&GroupCmd::Auto { apply, yes: apply, key: Some("tm_x".into()), api_url })
+    }
+
+    #[test]
+    fn group_auto_without_apply_only_reads() {
+        // One reply only: a merge request would find no server and fail.
+        let (url, seen) = stub_api(vec![SUGGESTION]);
+        run_auto(url, false).unwrap();
+        let seen = seen.join().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("GET /v1/repo-groups/suggestions "), "{seen:?}");
+    }
+
+    #[test]
+    fn group_auto_apply_yes_merges_each_suggestion() {
+        let (url, seen) = stub_api(vec![SUGGESTION, ""]);
+        run_auto(url, true).unwrap();
+        let seen = seen.join().unwrap();
+        assert!(seen[1].starts_with("POST /v1/repo-groups "), "{seen:?}");
+        assert!(seen[1].contains(r#""group":"moth""#), "{seen:?}");
+        assert!(seen[1].contains(r#""repos":["moth","Moth"]"#), "{seen:?}");
+    }
+
+    #[test]
+    fn suggestion_line_names_the_group_once() {
+        let s: Vec<GroupSuggestion> = serde_json::from_str(SUGGESTION).unwrap();
+        assert_eq!(suggestion_line(&s[0]), "moth  ←  Moth  (same name)");
+    }
+
+    #[test]
     fn group_help_documents_each_subcommand() {
         use clap::CommandFactory;
         let mut cmd = Cli::command();
         let group = cmd.find_subcommand_mut("group").unwrap();
-        for sub in ["list", "add", "rm"] {
+        for sub in ["list", "add", "auto", "rm"] {
             let sc = group.find_subcommand(sub).unwrap_or_else(|| panic!("missing {sub}"));
             assert!(sc.get_about().is_some(), "`group {sub}` has no help text");
             for arg in sc.get_arguments().filter(|a| a.get_id() != "help") {
