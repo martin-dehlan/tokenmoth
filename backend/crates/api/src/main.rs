@@ -603,8 +603,8 @@ async fn ingest(
     posthog_capture(
         user_id.to_string(),
         "session_tracked",
+        // No repo name: it never goes to analytics (owner decision on #230).
         serde_json::json!({
-            "repo": repo,
             "model": t.model,
             "input_tokens": t.input_tokens,
             "output_tokens": t.output_tokens,

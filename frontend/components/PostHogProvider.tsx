@@ -4,6 +4,7 @@ import posthog from "posthog-js";
 import { PostHogProvider as PHProvider } from "posthog-js/react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
+import { scrubRepoNames } from "@/lib/analyticsScrub";
 import { CONSENT_EVENT, readConsent } from "@/lib/consent";
 import { publicEnv } from "@/lib/env.public";
 
@@ -21,6 +22,20 @@ function ensureInitialized() {
     capture_pageview: false, // we send $pageview on route change below
     person_profiles: "identified_only",
     opt_out_capturing_by_default: true,
+    // Repo names stay out of analytics. `before_send` rewrites page addresses in
+    // every event. The automatic captures below read link texts, labels, pixels or
+    // error messages, or (flags) skip `before_send`, so they are off here, whatever
+    // the PostHog project settings say. The app sends its own named events.
+    before_send: scrubRepoNames,
+    autocapture: false,
+    rageclick: false,
+    capture_dead_clicks: false,
+    capture_heatmaps: false,
+    capture_exceptions: false,
+    capture_performance: false,
+    disable_session_recording: true,
+    disable_surveys: true,
+    advanced_disable_flags: true,
   });
   initialized = true;
 }
