@@ -207,7 +207,8 @@ export default function OnboardingFlow() {
                 {copied ? "copied ✓" : "copy command"}
               </button>
               <span className="text-[10px] text-faint">
-                your transcripts stay local; only token counts are sent
+                your transcripts stay local; we receive token counts, session details and the
+                names of your repo, models, hooks and MCP servers
               </span>
             </div>
             {copyFailed && (

@@ -282,6 +282,45 @@ struct Telemetry {
     cli_version: Option<serde_json::Value>,
 }
 
+impl Telemetry {
+    /// Privacy guard for older or foreign clients (#349): every name field that
+    /// holds a path is reduced to its last segment before anything is stored or
+    /// sent on. `session_id` is not reduced (ids would collide), `ingest` refuses
+    /// a path there.
+    fn without_paths(mut self) -> Self {
+        // An absent repo falls back to the project (#217).
+        self.repo = Some(clean_repo(
+            self.repo
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .unwrap_or(&self.project_path),
+        ));
+        self.project_path = clean_repo(&self.project_path);
+        self.model = self.model.as_deref().map(clean_name);
+        self.source = self.source.as_deref().map(clean_name);
+        for s in &mut self.mcp_servers {
+            *s = clean_name(s);
+        }
+        self.mcp_calls = clean_keys(self.mcp_calls, |a, b| *a = a.saturating_add(b));
+        self.model_usage = clean_keys(self.model_usage, |a, b| {
+            a.iter_mut()
+                .zip(b)
+                .for_each(|(x, y)| *x = x.saturating_add(y))
+        });
+        // Only `{name: count}` is kept, the shape the dashboard reads.
+        let breakdown: HashMap<String, i64> = match self.hook_overhead_breakdown {
+            serde_json::Value::Object(m) => m
+                .into_iter()
+                .filter_map(|(k, v)| Some((k, v.as_i64()?)))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        self.hook_overhead_breakdown =
+            serde_json::json!(clean_keys(breakdown, |a, b| *a = a.saturating_add(b)));
+        self
+    }
+}
+
 /// `x.y.z` with 1 to 4 digits each, the shape `token_logs.cli_version` accepts.
 fn is_cli_version(v: &str) -> bool {
     v.split('.').count() == 3
@@ -509,6 +548,12 @@ async fn ingest(
             "session_id is required".to_string(),
         ));
     }
+    if has_separator(sid) || hides_username(sid) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "session_id must be an id, not a path".to_string(),
+        ));
+    }
     if t.input_tokens < 0
         || t.output_tokens < 0
         || t.cache_read_input_tokens < 0
@@ -524,14 +569,7 @@ async fn ingest(
         ));
     }
 
-    // Sanitize the client-provided repo (defense in depth, #217): coerce paths
-    // and drive/fs roots to "unknown" instead of storing them as repo names.
-    let repo = t
-        .repo
-        .clone()
-        .filter(|r| !r.is_empty())
-        .map(|r| clean_repo(&r))
-        .unwrap_or_else(|| clean_repo(&t.project_path));
+    let t = t.without_paths();
 
     // Idempotent per session_id (audit finding 5): re-fired SessionEnd updates
     // the row instead of double-counting cost.
@@ -551,6 +589,7 @@ async fn ingest(
            hook_overhead_tokens        = excluded.hook_overhead_tokens,
            hook_overhead_breakdown      = excluded.hook_overhead_breakdown,
            repo                         = excluded.repo,
+           project_path                 = excluded.project_path,
            model                        = excluded.model,
            mcp_servers                  = excluded.mcp_servers,
            mcp_calls                    = excluded.mcp_calls,
@@ -571,7 +610,7 @@ async fn ingest(
     )
     .bind(user_id)
     .bind(&t.session_id)
-    .bind(&repo)
+    .bind(&t.repo)
     .bind(&t.project_path)
     .bind(t.input_tokens)
     .bind(t.output_tokens)
@@ -579,13 +618,7 @@ async fn ingest(
     .bind(t.cache_creation_input_tokens)
     .bind(&t.model)
     .bind(t.hook_overhead_tokens)
-    .bind(sqlx::types::Json(
-        if t.hook_overhead_breakdown.is_null() {
-            serde_json::json!({})
-        } else {
-            t.hook_overhead_breakdown.clone()
-        },
-    ))
+    .bind(sqlx::types::Json(&t.hook_overhead_breakdown))
     .bind(t.ended_at)
     .bind(sqlx::types::Json(&t.mcp_servers))
     .bind(sqlx::types::Json(&t.mcp_calls))
@@ -1186,7 +1219,7 @@ fn check_name(name: &str, what: &str, max: usize) -> Result<(), String> {
     if name.chars().count() > max {
         return Err(format!("{what} is too long (max {max} characters)"));
     }
-    if name.chars().any(char::is_control) || is_repo_rootish(name) {
+    if name.chars().any(char::is_control) || is_repo_rootish(name) || hides_username(name) {
         return Err(format!(
             "{what} is not valid (no slashes, control characters or drive roots)"
         ));
@@ -1510,6 +1543,16 @@ async fn create_key(
 ) -> Result<(StatusCode, Json<CreatedKey>), (StatusCode, String)> {
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
 
+    // Typed by the user: kept as it is ("work / laptop"), unless it is an
+    // absolute path (#349).
+    let label = req.label.map(|l| {
+        if is_absolute_path(&l) {
+            clean_repo(&l)
+        } else {
+            l
+        }
+    });
+
     // Full secret is returned ONCE; only its hash + display prefix are stored.
     let key = format!("tm_{}", uuid::Uuid::new_v4().simple());
     let id: uuid::Uuid = sqlx::query_scalar(
@@ -1519,19 +1562,12 @@ async fn create_key(
     .bind(hash_key(&key))
     .bind(key_prefix(&key))
     .bind(user_id)
-    .bind(&req.label)
+    .bind(&label)
     .fetch_one(&st.db)
     .await
     .map_err(internal)?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(CreatedKey {
-            id,
-            key,
-            label: req.label,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(CreatedKey { id, key, label })))
 }
 
 async fn revoke_key(
@@ -2742,14 +2778,90 @@ fn is_repo_rootish(name: &str) -> bool {
 /// Server-side guard (defense in depth): the CLI already sends a clean repo
 /// basename, but an old or buggy client could send a path or a drive/fs root
 /// (e.g. `D:\`). Reduce to a basename and coerce anything root-ish to "unknown"
-/// so such values never poison the per-repo rollups (#217).
+/// so such values never poison the per-repo rollups (#217). A home directory is
+/// "unknown" too: its name is the username.
 fn clean_repo(raw: &str) -> String {
+    let raw = raw.trim();
     let name = repo_from_path(raw);
-    if is_repo_rootish(&name) {
+    if is_home(raw) || is_repo_rootish(&name) || hides_username(&name) {
         "unknown".to_string()
     } else {
         name
     }
+}
+
+fn has_separator(s: &str) -> bool {
+    s.contains(['/', '\\'])
+}
+
+/// `Users/<name>` or `home/<name>` at a filesystem root. A folder called `home`
+/// deeper down is an ordinary parent. Same rule as in the CLI.
+fn is_home(path: &str) -> bool {
+    let segments: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let [root @ .., parent, _name] = segments.as_slice() else {
+        return false;
+    };
+    // "C:", "file:", the "c" of "/mnt/c" and "/c", and the known mount points.
+    let is_root = |s: &&str| {
+        s.ends_with(':')
+            || s.len() == 1
+            || [
+                "mnt", "cygdrive", "var", "usr", "export", "System", "Volumes", "Data",
+            ]
+            .contains(s)
+    };
+    let absolute = path.starts_with(['/', '\\']) || segments[0].ends_with(':');
+    // `\\wsl$\<distro>` and `/Volumes/<disk>`.
+    let named = root.len() == 2
+        && (root[0].to_ascii_lowercase().starts_with("wsl") || root[0] == "Volumes");
+    absolute
+        && (parent.eq_ignore_ascii_case("users") || parent.eq_ignore_ascii_case("home"))
+        && (named || root.iter().all(is_root))
+}
+
+/// `~name`, or a whole path folded into one name the way Claude Code names its
+/// project folders (`-Users-name-repo`, `-mnt-c-Users-name-repo`, `C--Users-name-repo`).
+fn hides_username(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let folded = n.starts_with('-') || n.as_bytes().get(1..3) == Some(b"--");
+    n.starts_with('~') || (folded && (n.contains("-users-") || n.contains("-home-")))
+}
+
+/// POSIX, `~/`, UNC, drive (`C:\`) or `file:` path.
+fn is_absolute_path(s: &str) -> bool {
+    let s = s.trim();
+    let b = s.as_bytes();
+    s.starts_with(['/', '\\', '~'])
+        || s.to_ascii_lowercase().starts_with("file:")
+        || hides_username(s)
+        || (b.len() > 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
+}
+
+/// `clean_repo` for fields that are not a repo (model, source, hook and MCP
+/// names): a value without a separator stays exactly as it was sent.
+fn clean_name(raw: &str) -> String {
+    if has_separator(raw) || hides_username(raw) {
+        clean_repo(raw)
+    } else {
+        raw.to_string()
+    }
+}
+
+/// `clean_name` on every key; entries that end up under one name are merged.
+fn clean_keys<V>(map: HashMap<String, V>, add: impl Fn(&mut V, V)) -> HashMap<String, V> {
+    let mut out: HashMap<String, V> = HashMap::new();
+    for (k, v) in map {
+        match out.entry(clean_name(&k)) {
+            std::collections::hash_map::Entry::Occupied(mut e) => add(e.get_mut(), v),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(v);
+            }
+        }
+    }
+    out
 }
 
 /// Map an internal error to a generic 500. The real error goes to the logs
@@ -3001,6 +3113,14 @@ mod tests {
         assert_eq!(clean_repo("tokenmoth"), "tokenmoth");
         assert_eq!(clean_repo("D:\\sippd\\"), "sippd");
         assert_eq!(clean_repo("/home/x/proj"), "proj");
+        // A home directory would store the username.
+        assert_eq!(clean_repo("/Users/moth"), "unknown");
+        assert_eq!(clean_repo("C:\\Users\\moth\\"), "unknown");
+        assert_eq!(clean_repo("/srv/code/home/app"), "app");
+        assert_eq!(clean_repo("home-assistant"), "home-assistant");
+        // A label is free text; only an absolute path is one.
+        assert!(!is_absolute_path("work / laptop"));
+        assert!(!is_absolute_path("n/a"));
         // Drive/fs roots and path-like junk are coerced to "unknown".
         assert_eq!(clean_repo("D:\\"), "unknown");
         assert_eq!(clean_repo("C:"), "unknown");

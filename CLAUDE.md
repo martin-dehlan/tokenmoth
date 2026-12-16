@@ -82,7 +82,7 @@ need a permission rule in this repo's `.claude/settings.json` or the owner in th
 Each of these holds even when no skill is loaded. Versions: Next.js 16, React 19, Tailwind 3,
 Rust stable (Cargo workspace in `backend/`).
 
-1. Privacy: only the whitelisted, aggregated summary leaves the user's machine (repo basename, model names, token counts, hook/MCP names). Never transcript content, prompts, code, absolute paths, usernames or env vars. The whitelist test `telemetry_body_only_whitelisted_fields_no_absolute_path` stays green.
+1. Privacy: only the whitelisted, aggregated summary leaves the user's machine (repo basename, model names, token counts, hook/MCP names, CLI version). Never transcript content, prompts, code, absolute paths, usernames or env vars. The whitelist test `telemetry_body_only_whitelisted_fields_no_absolute_path` stays green.
 2. The installed versions may differ from the model's training data: check the installed package before using a framework API; never downgrade to make old knowledge fit.
 3. Server Components by default; `'use client'` only for state, effects, handlers or browser APIs, and such a module never imports a server-only one (`next/headers`, the server Supabase client, a module that reads non-public env).
 4. The dashboard reads data through the Rust API with the user's Supabase access token (`frontend/lib/data.ts`); it never queries the tables itself.
