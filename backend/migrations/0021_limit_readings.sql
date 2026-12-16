@@ -1,7 +1,7 @@
 -- #346: the weekly and 5-hour limit per repo (opt-in).
 --
--- users.limits_on: the account turned the option on (`tokenmoth limits on`, or a reading
---   that arrived). Off = the dashboard shows how to turn it on and nothing else.
+-- users.limits_on: the account turned the option on (`tokenmoth limits on`). While it
+--   is off, a reading that arrives is dropped. Off = the dashboard shows how to turn it on and nothing else.
 -- limit_readings: the percentages Claude Code passes to its status line, one row per
 --   session and changed value. Percentages count for the whole Claude account, so the share
 --   of a repo is worked out when read (limits.rs): an increase goes to the repo of the
@@ -34,6 +34,7 @@ begin
   foreach r in array array['anon', 'authenticated', 'service_role'] loop
     if exists (select 1 from pg_catalog.pg_roles where rolname = r) then
       execute format('revoke all on public.limit_readings from %I', r);
+      execute format('revoke all on sequence public.limit_readings_id_seq from %I', r);
     end if;
   end loop;
 end

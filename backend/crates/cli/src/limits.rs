@@ -7,8 +7,9 @@
 //! Docs: https://code.claude.com/docs/en/statusline
 
 use crate::{
-    atomic_write, check, hook_session_id, load_settings, name_only, need_key, resolve_key,
-    resolve_repo, settings_path, shell_quote, write_settings, DEFAULT_API,
+    atomic_write, check, credentials_path, hook_session_id, load_settings, name_only, need_key,
+    pick_key, resolve_key, resolve_repo, settings_path, shell_quote, write_credentials_file,
+    write_settings, DEFAULT_API,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -21,10 +22,8 @@ use std::time::Duration;
 #[derive(clap::Subcommand)]
 pub enum LimitsCmd {
     /// Turn it on: your status line keeps its output, the limit percentages are sent.
+    /// Uses the API key `setup` saved, because the background sender reads that one too.
     On {
-        /// API key (default: $TOKENMOTH_API_KEY, then ~/.tokenmoth/credentials).
-        #[arg(long)]
-        key: Option<String>,
         /// API base URL, e.g. http://localhost:8080 for a local stack.
         #[arg(long, default_value = DEFAULT_API)]
         api_url: String,
@@ -42,7 +41,8 @@ pub enum LimitsCmd {
     Status,
 }
 
-/// ~/.tokenmoth/statusline.json: exists while the option is on.
+/// Exists while the option is on. Beside settings.json, so that deleting ~/.tokenmoth
+/// cannot lose the user's command.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 struct State {
     api_url: String,
@@ -56,7 +56,7 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 }
 
 fn state_path() -> anyhow::Result<PathBuf> {
-    Ok(data_dir()?.join("statusline.json"))
+    Ok(settings_path(false)?.with_file_name("tokenmoth-statusline.json"))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -75,19 +75,35 @@ fn endpoint(api_url: &str) -> String {
 
 pub fn cmd_limits(action: &LimitsCmd) -> anyhow::Result<()> {
     match action {
-        LimitsCmd::On { key, api_url } => cmd_on(key.as_deref(), api_url),
+        LimitsCmd::On { api_url } => cmd_on(api_url),
         LimitsCmd::Off { key, api_url } => cmd_off(key.as_deref(), api_url.as_deref()),
         LimitsCmd::Status => cmd_status(),
     }
 }
 
-fn cmd_on(key: Option<&str>, api_url: &str) -> anyhow::Result<()> {
-    let key = need_key(key)?;
+/// The key the background sender will find: the environment of Claude Code may lack
+/// what this shell exports, so the key has to be in the credentials file.
+fn sender_key() -> anyhow::Result<String> {
+    let key = need_key(None)?;
+    let path = credentials_path().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
+    let saved = std::fs::read_to_string(&path).ok();
+    match pick_key(None, None, saved.as_deref()) {
+        Some(s) if s != key => anyhow::bail!(
+            "$TOKENMOTH_API_KEY is not the key saved in {}; unset it, or save it with `tokenmoth setup`. Nothing was changed.",
+            path.display()
+        ),
+        Some(_) => {}
+        None => write_credentials_file(&path, &key)?,
+    }
+    Ok(key)
+}
+
+fn cmd_on(api_url: &str) -> anyhow::Result<()> {
     let path = settings_path(false)?;
-    let mut root = load_settings(&path)?;
-    let exe = std::env::current_exe()?;
-    let saved = read_json::<State>(&state_path()?).and_then(|s| s.command);
-    let command = install(&mut root, &exe.to_string_lossy(), saved)?;
+    let bin = std::env::current_exe()?.to_string_lossy().into_owned();
+    // A settings file this cannot change fails before anything is turned on.
+    install(&mut load_settings(&path)?, &bin, read_json(&state_path()?))?;
+    let key = sender_key()?;
 
     // The server first: an API that does not know the option must not cost a status line.
     let res = client()?
@@ -102,16 +118,15 @@ fn cmd_on(key: Option<&str>, api_url: &str) -> anyhow::Result<()> {
     }
     check(res)?;
 
+    // Read again: Claude Code or the user may have written the file during the request.
+    let mut root = load_settings(&path)?;
+    let command = install(&mut root, &bin, read_json(&state_path()?))?;
     // The user's command is saved before the settings change, so it can't get lost between.
     let state = State {
         api_url: api_url.to_string(),
         command,
     };
-    atomic_write(
-        &state_path()?,
-        &(serde_json::to_string_pretty(&state)? + "\n"),
-        Some(0o600),
-    )?;
+    write_state(&state)?;
     write_settings(&path, &root)?;
 
     println!("✓ limits per repo are on for this machine");
@@ -122,7 +137,18 @@ fn cmd_on(key: Option<&str>, api_url: &str) -> anyhow::Result<()> {
     println!("  sent when a percentage changes: session id, repo name, the two percentages and their reset times");
     println!("  needs a claude.ai subscription (Pro or Max); the first numbers come with Claude Code's next response");
     println!("  turn it off: tokenmoth limits off");
+    if cfg!(windows) {
+        println!("  turn it off before you remove tokenmoth or clear the npx cache, else the status line stays empty");
+    }
     Ok(())
+}
+
+fn write_state(state: &State) -> anyhow::Result<()> {
+    atomic_write(
+        &state_path()?,
+        &(serde_json::to_string_pretty(state)? + "\n"),
+        Some(0o600),
+    )
 }
 
 fn cmd_off(key: Option<&str>, api_url: Option<&str>) -> anyhow::Result<()> {
@@ -152,7 +178,7 @@ fn cmd_off(key: Option<&str>, api_url: Option<&str>) -> anyhow::Result<()> {
     }
     forget()?;
     println!("✓ limits per repo are off; the readings on the server are deleted");
-    println!("  turned on on another machine too? Run it there as well");
+    println!("  another machine you turned it on for sends nothing that is kept; run it there to restore its status line");
     Ok(())
 }
 
@@ -173,28 +199,38 @@ fn cmd_status() -> anyhow::Result<()> {
 /// Puts the user's status line back in `root` (the user settings). True = changed.
 /// A status line that is not ours stays as it is.
 pub fn restore_status_line(root: &mut Value) -> anyhow::Result<bool> {
-    Ok(restore(root, read_json::<State>(&state_path()?)))
+    restore(root, read_json(&state_path()?), cfg!(windows))
 }
 
-/// Deletes the local state, after the settings no longer point to it.
-pub fn forget() -> anyhow::Result<()> {
+/// Deletes the local state, after the settings no longer point to it. Returns the API
+/// it sent to, if it was on.
+pub fn forget() -> anyhow::Result<Option<String>> {
+    let api_url = read_json::<State>(&state_path()?).map(|s| s.api_url);
     for path in [state_path()?, sent_path()?] {
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
     }
-    Ok(())
+    Ok(api_url)
 }
 
-/// `setup` from another binary moves the status line to it as well. True = changed.
-pub fn refresh_binary(root: &mut Value, bin: &str) -> anyhow::Result<bool> {
+/// `setup` from another binary or for another server moves the status line along: the
+/// key it saves must not go to the old server. True = `root` changed.
+pub fn refresh(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<bool> {
+    let Some(mut state) = read_json::<State>(&state_path()?) else {
+        return Ok(false);
+    };
     if !status_command(root).is_some_and(is_ours) {
         return Ok(false);
     }
+    if state.api_url != api_url {
+        state.api_url = api_url.to_string();
+        write_state(&state)?;
+        println!("⚠ limits per repo now go to {api_url}; turn them on there: tokenmoth limits on --api-url {api_url}");
+    }
     let before = root.clone();
-    let saved = read_json::<State>(&state_path()?).and_then(|s| s.command);
-    install(root, bin, saved)?;
+    install(root, bin, Some(state))?;
     Ok(*root != before)
 }
 
@@ -202,17 +238,30 @@ pub fn refresh_binary(root: &mut Value, bin: &str) -> anyhow::Result<bool> {
 
 const FALLBACK: &str = " || sh -c ";
 
-/// The command for settings.json. The part after `||` runs the user's status line
-/// when this binary is gone (npx cache cleared, package removed) or `~/.tokenmoth` is.
-/// Windows PowerShell 5.1 has no `||`, and needs forward slashes like Git Bash.
-fn wrapper(bin: &str, original: Option<&str>, windows: bool) -> String {
-    if windows {
-        return format!("{} statusline", shell_quote(&bin.replace('\\', "/")));
-    }
+/// The command for settings.json. The part after `||` runs the user's status line when
+/// this binary is gone (npx cache cleared, package removed) or the state file is.
+fn wrapper(bin: &str, original: Option<&str>) -> String {
     let run = format!("{} statusline", shell_quote(bin));
     match original {
         Some(c) => format!("{run}{FALLBACK}{}", shell_quote(c)),
         None => run,
+    }
+}
+
+/// Windows: Claude Code runs the command in Git Bash or, without it, in PowerShell. The
+/// two share no way to run a quoted path and PowerShell 5.1 has no `||`, so this is a
+/// plain path with forward slashes and no fallback. `~` covers a user name with a space.
+fn windows_wrapper(bin: &str, home: &str) -> anyhow::Result<String> {
+    let (bin, home) = (bin.replace('\\', "/"), home.replace('\\', "/"));
+    let plain = |p: &str| shell_quote(p) == p;
+    if plain(&bin) {
+        return Ok(format!("{bin} statusline"));
+    }
+    match bin.strip_prefix(home.trim_end_matches('/')).filter(|r| r.starts_with('/') && plain(r)) {
+        Some(rest) => Ok(format!("~{rest} statusline")),
+        None => anyhow::bail!(
+            "the path of this program has a space or a special character ({bin}), which a status line cannot run on Windows. Install tokenmoth in another folder. Nothing was changed."
+        ),
     }
 }
 
@@ -237,9 +286,9 @@ fn status_command(root: &Value) -> Option<&str> {
 }
 
 /// Points `statusLine` to `bin` and returns the user's own command to save. Every
-/// other key of `statusLine` (padding, refreshInterval) stays. `saved` is the
-/// command kept from an earlier `on`, used only while the status line is still ours.
-fn install(root: &mut Value, bin: &str, saved: Option<String>) -> anyhow::Result<Option<String>> {
+/// other key of `statusLine` (padding, refreshInterval) stays. `saved` is the state of
+/// an earlier `on`, used only while the status line is still ours.
+fn install(root: &mut Value, bin: &str, saved: Option<State>) -> anyhow::Result<Option<String>> {
     let obj = root
         .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("settings root is not a JSON object"))?;
@@ -250,32 +299,45 @@ fn install(root: &mut Value, bin: &str, saved: Option<String>) -> anyhow::Result
     } else {
         let command = line.get("command").and_then(Value::as_str);
         match command.filter(|_| line.get("type").is_none_or(|t| t == "command")) {
-            Some(c) if is_ours(c) => saved.or_else(|| embedded(c)),
+            Some(c) if is_ours(c) => original_of(c, saved, cfg!(windows))?,
             Some(c) => Some(c.to_string()),
             None => {
                 anyhow::bail!("`statusLine` in your settings is not a command; nothing was changed")
             }
         }
     };
-    line["command"] = json!(wrapper(bin, original.as_deref(), cfg!(windows)));
+    let command = if cfg!(windows) {
+        windows_wrapper(bin, &dirs::home_dir().unwrap_or_default().to_string_lossy())?
+    } else {
+        wrapper(bin, original.as_deref())
+    };
+    line["command"] = json!(command);
     Ok(original)
 }
 
-fn restore(root: &mut Value, state: Option<State>) -> bool {
+/// The user's command behind our own one. Without the state file it is read from our
+/// command; a Windows one does not hold it, and then nothing is guessed.
+fn original_of(ours: &str, state: Option<State>, windows: bool) -> anyhow::Result<Option<String>> {
+    match state {
+        Some(s) => Ok(s.command),
+        None if windows => anyhow::bail!(
+            "tokenmoth-statusline.json is missing, so the status line you had before is unknown. Set `statusLine` in ~/.claude/settings.json yourself, or remove it, and run this again. Nothing was changed."
+        ),
+        None => Ok(embedded(ours)),
+    }
+}
+
+fn restore(root: &mut Value, state: Option<State>, windows: bool) -> anyhow::Result<bool> {
     let Some(ours) = status_command(root).filter(|c| is_ours(c)) else {
-        return false;
+        return Ok(false);
     };
-    let original = match state {
-        Some(s) => s.command,
-        None => embedded(ours),
-    };
-    match original {
+    match original_of(ours, state, windows)? {
         Some(c) => root["statusLine"]["command"] = json!(c),
         None => {
             root.as_object_mut().map(|o| o.remove("statusLine"));
         }
     }
-    true
+    Ok(true)
 }
 
 // ---- `tokenmoth statusline`, run by Claude Code -------------------------------
@@ -378,24 +440,16 @@ fn reading_body(status: &Value, repo: &str) -> Option<Value> {
     Some(Value::Object(body))
 }
 
-/// The same name the session has in the repository list (`resolve_repo`), so the
-/// two match and repo groups apply; the name of the remote only when there is none.
+/// The same name the session has in the repository list, so repo groups apply.
 fn reading_repo(status: &Value) -> String {
     let cwd = status
         .pointer("/workspace/current_dir")
         .or_else(|| status.get("cwd"));
-    let name = resolve_repo(
+    resolve_repo(
         cwd.and_then(Value::as_str),
         &HashMap::new(),
         &HashMap::new(),
-    );
-    let remote = status
-        .pointer("/workspace/repo/name")
-        .and_then(Value::as_str);
-    match remote {
-        Some(r) if name == "unknown" || cwd.is_none() => r.to_string(),
-        _ => name,
-    }
+    )
 }
 
 fn send_reading(api_url: &str, status: &Value) -> anyhow::Result<()> {
@@ -506,24 +560,38 @@ mod tests {
                 original["statusLine"].get("padding")
             );
 
-            // On again, from another binary: the user's command is kept, not our own one.
-            assert_eq!(
-                install(&mut root, "/new/tokenmoth", command.clone()).unwrap(),
-                command
-            );
-            assert!(status_command(&root)
-                .unwrap()
-                .starts_with("/new/tokenmoth statusline"));
-
-            let mut lost = root.clone();
             let state = State {
                 api_url: "http://x".into(),
-                command,
+                command: command.clone(),
             };
-            assert!(restore(&mut root, Some(state)));
+
+            // On again, from another binary: the user's command is kept, not our own one.
+            for saved in [Some(state.clone()), None] {
+                if saved.is_some() || cfg!(unix) {
+                    assert_eq!(
+                        install(&mut root, "/new/tokenmoth", saved).unwrap(),
+                        command
+                    );
+                    assert!(status_command(&root)
+                        .unwrap()
+                        .starts_with("/new/tokenmoth statusline"));
+                }
+            }
+
+            let mut lost = root.clone();
+            assert!(restore(&mut root, Some(state), false).unwrap());
             assert_eq!(root, original);
+            let before = lost.clone();
+            assert!(
+                restore(&mut lost, None, true).is_err(),
+                "Windows: unknown, so not deleted"
+            );
+            assert_eq!(lost, before);
             if cfg!(unix) {
-                assert!(restore(&mut lost, None), "without the state file");
+                assert!(
+                    restore(&mut lost, None, false).unwrap(),
+                    "without the state file"
+                );
                 assert_eq!(lost, original);
             }
         }
@@ -537,12 +605,10 @@ mod tests {
             command: Some("old.sh".into()),
         };
         let before = root.clone();
-        assert!(!restore(&mut root, Some(old)));
+        assert!(!restore(&mut root, Some(old.clone()), false).unwrap());
         assert_eq!(root, before);
         assert_eq!(
-            install(&mut root, BIN, Some("old.sh".into()))
-                .unwrap()
-                .as_deref(),
+            install(&mut root, BIN, Some(old)).unwrap().as_deref(),
             Some("new.sh")
         );
     }
@@ -568,20 +634,32 @@ mod tests {
         assert!(!is_ours("~/line.sh || sh -c 'tokenmoth statusline'"));
         assert!(!is_ours("tokenmoth report"));
         assert!(!is_ours("~/tokenmoth statusline-mine.sh"));
+    }
+
+    #[test]
+    fn on_windows_only_a_path_both_shells_can_run() {
+        let at = |bin: &str, home: &str| windows_wrapper(bin, home).ok();
         assert_eq!(
-            wrapper(r"C:\bin\tokenmoth.exe", Some("x"), true),
-            "C:/bin/tokenmoth.exe statusline"
+            at(r"C:\bin\tokenmoth.exe", r"C:\Users\moth").as_deref(),
+            Some("C:/bin/tokenmoth.exe statusline")
+        );
+        for home in [r"C:\Users\Jane Doe", r"C:\Users\Jörg"] {
+            let bin = format!(r"{home}\npm\tokenmoth.exe");
+            let command = at(&bin, home).unwrap();
+            assert_eq!(command, "~/npm/tokenmoth.exe statusline");
+            assert!(is_ours(&command));
+        }
+        assert_eq!(at(r"C:\My Tools\tokenmoth.exe", r"C:\Users\moth"), None);
+        assert_eq!(
+            at(r"C:\Users\Jane Doe2\tokenmoth.exe", r"C:\Users\Jane Doe"),
+            None
         );
     }
 
     #[cfg(unix)]
     #[test]
     fn the_users_command_runs_when_our_binary_is_gone() {
-        let command = wrapper(
-            "/nowhere/tokenmoth",
-            Some("read -r a; echo \"it's $a\""),
-            false,
-        );
+        let command = wrapper("/nowhere/tokenmoth", Some("read -r a; echo \"it's $a\""));
         let out = spawn_original(&command, b"input\n")
             .unwrap()
             .wait_with_output()

@@ -1,0 +1,267 @@
+//! `tokenmoth limits` as a user runs it: the real binary, a temporary home folder and a
+//! local stand-in for the API. All numbers are made up.
+#![cfg(unix)]
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+const BIN: &str = env!("CARGO_BIN_EXE_tokenmoth");
+
+/// Answers 202 to everything and passes on "METHOD path body". `during` runs while the
+/// client waits for the answer.
+fn api(during: impl Fn() + Send + 'static) -> (String, Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut reader = BufReader::new(stream.unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut len = 0;
+            loop {
+                let mut h = String::new();
+                reader.read_line(&mut h).unwrap();
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if h.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            let line = first.trim().trim_end_matches(" HTTP/1.1");
+            let _ = tx.send(format!("{line} {}", String::from_utf8(body).unwrap()));
+            during();
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+        }
+    });
+    (url, rx)
+}
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str, settings: &Value) -> Home {
+        let dir = std::env::temp_dir().join(format!("tm_limits_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in [".claude", ".tokenmoth", "client/app"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join(".tokenmoth/credentials"), "tm_test\n").unwrap();
+        let home = Home(dir);
+        home.write(settings);
+        home
+    }
+    fn write(&self, settings: &Value) {
+        std::fs::write(self.0.join(".claude/settings.json"), settings.to_string()).unwrap();
+    }
+    fn settings(&self) -> Value {
+        let text = std::fs::read_to_string(self.0.join(".claude/settings.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+    fn state(&self) -> PathBuf {
+        self.0.join(".claude/tokenmoth-statusline.json")
+    }
+    fn command(&self, program: &str, args: &[&str]) -> Command {
+        let mut c = Command::new(program);
+        c.args(args)
+            .env("HOME", &self.0)
+            .env_remove("TOKENMOTH_API_KEY")
+            .current_dir(&self.0);
+        c
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(BIN, args).output().unwrap()
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+    /// What Claude Code does on an update: runs the configured command with the input.
+    fn status_line(&self, week: f64) -> String {
+        let cwd = self.0.join("client/app");
+        let input = json!({ "session_id": "s1", "cwd": cwd, "workspace": { "current_dir": cwd },
+            "rate_limits": { "seven_day": { "used_percentage": week, "resets_at": 1_900_000_000 } } });
+        let settings = self.settings();
+        let command = settings["statusLine"]["command"].as_str().unwrap();
+        let mut child = self
+            .command("sh", &["-c", command])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn next(rx: &Receiver<String>) -> String {
+    rx.recv_timeout(Duration::from_secs(20)).expect("a request")
+}
+
+fn mine() -> Value {
+    json!({ "model": "opus", "statusLine":
+        { "type": "command", "padding": 1, "command": "cat >/dev/null; echo \"it's mine\"" } })
+}
+
+#[test]
+fn on_a_reading_and_off() {
+    let (url, rx) = api(|| {});
+    let home = Home::new("cycle", &mine());
+    for _ in 0..2 {
+        home.ok(&["limits", "on", "--api-url", &url]);
+        assert_eq!(next(&rx), "POST /v1/limits {}");
+    }
+    assert!(home
+        .ok(&["limits", "status"])
+        .contains(&format!("on → {url}")));
+
+    assert_eq!(home.status_line(12.34), "it's mine\n");
+    let sent = next(&rx);
+    let body: Value = serde_json::from_str(sent.strip_prefix("POST /v1/limits ").unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({ "session_id": "s1", "repo": "app",
+            "seven_day": { "used_percentage": 12.3, "resets_at": 1_900_000_020 } })
+    );
+    // The same numbers again: shown, not sent. The next request is the one of `off`.
+    assert_eq!(home.status_line(12.34), "it's mine\n");
+
+    home.ok(&["limits", "off"]);
+    assert_eq!(next(&rx), "DELETE /v1/limits ");
+    assert_eq!(home.settings(), mine());
+    assert!(!home.state().exists());
+}
+
+#[test]
+fn a_change_made_during_the_request_survives() {
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+    let path = settings.clone();
+    let new = json!({ "permissions": { "allow": ["x"] },
+        "statusLine": { "type": "command", "command": "echo newer" } });
+    let written = new.to_string();
+    let (url, _rx) = api(move || {
+        std::fs::write(path.lock().unwrap().as_ref().unwrap(), &written).unwrap();
+    });
+    let home = Home::new("race", &mine());
+    *settings.lock().unwrap() = Some(home.0.join(".claude/settings.json"));
+    home.ok(&["limits", "on", "--api-url", &url]);
+    assert_eq!(home.settings()["permissions"], new["permissions"]);
+    assert_eq!(home.status_line(1.0), "newer\n");
+}
+
+#[test]
+fn an_unreachable_api_changes_nothing_on_and_still_turns_off() {
+    let home = Home::new("down", &mine());
+    let down = "http://127.0.0.1:1";
+    assert!(!home
+        .run(&["limits", "on", "--api-url", down])
+        .status
+        .success());
+    assert_eq!(home.settings(), mine());
+    assert!(!home.state().exists());
+
+    let (url, rx) = api(|| {});
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    let out = home.run(&["limits", "off", "--api-url", down]);
+    assert!(
+        !out.status.success(),
+        "the readings are still there, so it says so"
+    );
+    assert_eq!(home.settings(), mine());
+    home.ok(&["limits", "off"]); // knows the server from the state file
+    assert_eq!(next(&rx), "DELETE /v1/limits ");
+}
+
+#[test]
+fn the_users_status_line_outlives_our_files() {
+    let (url, rx) = api(|| {});
+    let home = Home::new("lost", &mine());
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    std::fs::remove_dir_all(home.0.join(".tokenmoth")).unwrap();
+    std::fs::remove_file(home.state()).unwrap();
+    assert_eq!(home.status_line(5.0), "it's mine\n");
+    let out = home.ok(&["uninstall"]);
+    assert!(out.contains("status line is restored"), "{out}");
+    assert_eq!(home.settings(), mine());
+}
+
+#[test]
+fn uninstall_restores_and_names_the_server_that_still_has_readings() {
+    let (url, rx) = api(|| {});
+    let home = Home::new("uninstall", &json!({}));
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    assert_eq!(home.status_line(33.0), "limits: week 33%\n");
+    let out = home.ok(&["uninstall"]);
+    assert!(
+        out.contains(&format!("limits off --api-url {url}")),
+        "{out}"
+    );
+    assert_eq!(home.settings(), json!({}));
+    assert!(!home.state().exists());
+}
+
+#[test]
+fn on_needs_the_key_the_sender_will_read() {
+    let (url, rx) = api(|| {});
+    let home = Home::new("key", &mine());
+    let on = |home: &Home| {
+        let mut c = home.command(BIN, &["limits", "on", "--api-url", &url]);
+        c.env("TOKENMOTH_API_KEY", "tm_other").output().unwrap()
+    };
+    assert!(!on(&home).status.success(), "another key is saved");
+    assert_eq!(home.settings(), mine());
+    std::fs::remove_file(home.0.join(".tokenmoth/credentials")).unwrap();
+    assert!(on(&home).status.success());
+    next(&rx);
+    let saved = std::fs::read_to_string(home.0.join(".tokenmoth/credentials")).unwrap();
+    assert_eq!(saved.trim(), "tm_other");
+}
+
+#[test]
+fn setup_for_another_server_moves_the_readings_along() {
+    let (old, old_rx) = api(|| {});
+    let (new, new_rx) = api(|| {});
+    let home = Home::new("setup", &mine());
+    home.ok(&["limits", "on", "--api-url", &old]);
+    next(&old_rx);
+    let out = home.ok(&["setup", "--key", "tm_new", "--api-url", &new]);
+    assert!(out.contains(&format!("limits on --api-url {new}")), "{out}");
+    assert_eq!(home.status_line(8.0), "it's mine\n");
+    assert!(next(&new_rx).starts_with("POST /v1/limits {"));
+    assert!(
+        old_rx.try_recv().is_err(),
+        "the new key never goes to the old server"
+    );
+}

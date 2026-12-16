@@ -181,7 +181,8 @@ limit. Claude Code passes the limit percentages only to its
 command in `~/.claude/settings.json`: yours keeps running with the same input and output.
 `tokenmoth limits off` (or `uninstall`) puts it back; `off` also deletes the readings on the
 server. A `statusLine` in a project's own settings overrides the one in your user settings,
-so nothing is recorded in that project. The split is an estimate, because the limits also
+so nothing is recorded in that project. On Windows, turn it off before you remove the binary or
+clear the npx cache, else the status line stays empty. The split is an estimate, because the limits also
 include use outside Claude Code. Every sent field: [tokenmoth.com/data](https://tokenmoth.com/data#limits).
 
 ## Frontend — run the dashboard

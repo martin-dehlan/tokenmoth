@@ -108,12 +108,20 @@ pub async fn post_reading(
     }
 
     let mut tx = st.db.begin().await.map_err(internal)?;
-    // Also the lock that puts the readings of one account in order.
-    sqlx::query("update users set limits_on = true where id = $1")
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+    // Only the empty body turns it on. A reading that arrives after `limits off` (still on
+    // its way, or from another machine) is dropped. The update is also the lock that puts
+    // the readings of one account in order.
+    let on: bool = sqlx::query_scalar(
+        "update users set limits_on = limits_on or $2 where id = $1 returning limits_on",
+    )
+    .bind(user_id)
+    .bind(windows.is_empty())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if !on {
+        return Ok(StatusCode::ACCEPTED);
+    }
     for (name, (pct, resets_at)) in windows {
         // Two reset times minutes apart are one window (windows are hours apart): it keeps
         // the time it was first seen with, else rounding could split it in two.
@@ -234,7 +242,8 @@ async fn window(
             repo,
             pct: tenth(credit),
         })
-        .filter(|r| r.pct > 0.0)
+        // A session outside any repo is sent as "unknown": that is no repo either.
+        .filter(|r| r.pct > 0.0 && r.repo != "unknown")
         .collect();
     let other_pct = tenth((used_pct - repos.iter().map(|r| r.pct).sum::<f64>()).max(0.0));
     Ok(Some(WindowOut {
@@ -335,6 +344,11 @@ mod tests {
         assert_eq!(s, StatusCode::ACCEPTED);
     }
 
+    async fn turn_on(app: &Router, key: &str) {
+        let (s, _) = call(app, "POST", "/v1/limits", Some(key), Some(json!({}))).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+    }
+
     async fn get(app: &Router, jwt: &str) -> Value {
         let (s, v) = call(app, "GET", "/v1/limits", Some(jwt), None).await;
         assert_eq!(s, StatusCode::OK);
@@ -348,8 +362,10 @@ mod tests {
         };
         let off = json!({ "on": false, "five_hour": null, "seven_day": null });
         assert_eq!(get(&app, &jwt).await, off);
-        let (s, _) = call(&app, "POST", "/v1/limits", Some(&key), Some(json!({}))).await;
-        assert_eq!(s, StatusCode::ACCEPTED);
+        // A reading alone does not turn it on.
+        weekly(&app, &key, "s0", "moth", 5.0, in_hours(48)).await;
+        assert_eq!(get(&app, &jwt).await, off);
+        turn_on(&app, &key).await;
         assert_eq!(
             get(&app, &jwt).await,
             json!({ "on": true, "five_hour": null, "seven_day": null })
@@ -359,6 +375,8 @@ mod tests {
         assert_eq!(get(&app, &jwt).await["seven_day"]["used_pct"], 10.0);
         let (s, _) = call(&app, "DELETE", "/v1/limits", Some(&key), None).await;
         assert_eq!(s, StatusCode::NO_CONTENT);
+        // Still on its way, or from another machine.
+        weekly(&app, &key, "s1", "moth", 11.0, in_hours(48)).await;
         assert_eq!(get(&app, &jwt).await, off);
         let left: i64 = sqlx::query_scalar("select count(*) from limit_readings")
             .fetch_one(&db.pool)
@@ -373,6 +391,7 @@ mod tests {
         let Some((db, app, jwt, key)) = account().await else {
             return;
         };
+        turn_on(&app, &key).await;
         // The second after `end` rounds to the next minute.
         let end = in_hours(48) / 60 * 60 + 29;
         weekly(&app, &key, "a", "moth", 20.0, end).await; // used before: no repo
@@ -382,13 +401,15 @@ mod tests {
         weekly(&app, &key, "a", "moth", 24.0, end).await; // old number of an idle session
         weekly(&app, &key, "a", "moth", 36.5, end).await; // moth +2, not +12.5
         weekly(&app, &key, "a", "moth", 36.5, end).await; // sent twice
+        weekly(&app, &key, "c", "unknown", 36.5, end).await;
+        weekly(&app, &key, "c", "unknown", 37.5, end).await; // outside any repo: +1 for none
         let w = get(&app, &jwt).await["seven_day"].clone();
-        assert_eq!(w["used_pct"], 36.5);
+        assert_eq!(w["used_pct"], 37.5);
         assert_eq!(
             w["repos"],
             json!([{ "repo": "shop", "pct": 8.5 }, { "repo": "moth", "pct": 7.0 }])
         );
-        assert_eq!(w["other_pct"], 21.0);
+        assert_eq!(w["other_pct"], 22.0);
 
         // Repo groups fold the shares like every other view.
         let group = json!({ "group": "all", "repos": ["moth", "shop"] });
@@ -404,6 +425,7 @@ mod tests {
         let Some((db, app, jwt, key)) = account().await else {
             return;
         };
+        turn_on(&app, &key).await;
         weekly(&app, &key, "a", "moth", 80.0, in_hours(1)).await;
         weekly(&app, &key, "a", "moth", 90.0, in_hours(1)).await;
         weekly(&app, &key, "a", "moth", 1.0, in_hours(160)).await;
@@ -426,6 +448,7 @@ mod tests {
         let Some((db, app, jwt, key)) = account().await else {
             return;
         };
+        turn_on(&app, &key).await;
         let end = in_hours(2);
         let body = |sid: &str, repo: &str, pct: f64, at: i64| json!({ "session_id": sid, "repo": repo, "five_hour": { "used_percentage": pct, "resets_at": at } });
         for (token, b, want) in [
