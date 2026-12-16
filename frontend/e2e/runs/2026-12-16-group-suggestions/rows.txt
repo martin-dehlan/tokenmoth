@@ -1,4 +1,5 @@
 PASS  X1 · deleting the account in settings also removes its sign-in user
+    X1-X1-after-delete.jpg
 PASS  A1 · the API refuses a token whose session was revoked
 PASS  E1 · provider refusal: the callback redirects with a fixed code
 PASS  E2 · code exchange fails: the callback redirects with a fixed code
@@ -21,7 +22,10 @@ PASS  G7 · a session that just ended renders without a hydration error
 PASS  G5 · another account never sees or changes A's groups
 PASS  G6 · gated pages and routes send a signed-out visitor to sign-in
 PASS  U1 · a suggestion changes nothing until it is accepted
+    U1-1-card.jpg
+    U1-2-merged.jpg
 PASS  U2 · a dismissed suggestion stays away after a reload
 PASS  U3 · an expired session says so and changes nothing
 PASS  U4 · phone width and dark theme
+    U4-1-phone-dark.jpg
 RUN   passed
