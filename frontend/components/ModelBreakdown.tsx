@@ -1,18 +1,22 @@
 import RevealOnView from "./RevealOnView";
-import { fmtTokens, modelColor } from "@/lib/format";
+import { fmtShare, fmtTokens, modelColor } from "@/lib/format";
 import type { ModelUsage } from "@/lib/types";
 
 // Models are a share-of-total, not a ranking — so render one stacked
 // composition bar + a compact legend instead of a stack of full-width bars
 // (which just repeats the repository ranking visual right below it).
-export default function ModelBreakdown({ models }: { models: ModelUsage[] }) {
+export default function ModelBreakdown({
+  models,
+  pricesAsOf = null,
+}: {
+  models: ModelUsage[];
+  pricesAsOf?: string | null;
+}) {
   const total = models.reduce((a, m) => a + m.totalTokens, 0);
   const sorted = [...models].sort((a, b) => b.totalTokens - a.totalTokens);
   const pct = (t: number) => (total > 0 ? (t / total) * 100 : 0);
-  const label = (t: number) => {
-    const p = pct(t);
-    return p >= 1 ? `${Math.round(p)}%` : p > 0 ? "<1%" : "0%";
-  };
+  const label = (t: number) => fmtShare(t, total);
+  const unlisted = sorted.filter((m) => !m.priceListed).map((m) => m.model);
 
   return (
     <RevealOnView>
@@ -53,6 +57,18 @@ export default function ModelBreakdown({ models }: { models: ModelUsage[] }) {
           </li>
         ))}
       </ul>
+      {pricesAsOf && (
+        <p className="mt-3.5 text-2xs text-faint leading-relaxed">
+          API equiv. uses the list price of each model version, as of {pricesAsOf}.
+          {unlisted.length > 0 && (
+            <>
+              {" "}
+              Not on the list: <span className="font-mono">{unlisted.join(", ")}</span>. Priced like
+              a listed model of the same family, or the newest Opus.
+            </>
+          )}
+        </p>
+      )}
     </RevealOnView>
   );
 }

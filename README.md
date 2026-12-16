@@ -38,7 +38,7 @@ and a clean light/dark Next.js dashboard.
 Claude Code session ends
         │  SessionEnd hook  (settings.json)
         ▼
-tokenmoth report  ──reads──► transcript JSONL  (sums message.usage)
+tokenmoth report  ──reads──► transcript JSONL  (each response once, plus subagents)
         │                   derives repo via git
         │  POST /v1/telemetry   Authorization: Bearer tf_...
         ▼
@@ -53,9 +53,10 @@ Next.js dashboard
 Transcripts are parsed **locally**; one aggregated summary per session is sent:
 session id, repo **basename** (never the absolute path), model names, token counts,
 hook/MCP names with overhead counts, a downsampled per-turn token series, and the
-version of the TokenMoth CLI (e.g. `0.1.9`). Outside a git repo, the folder's name
-stands in for the repo. Claude Desktop sessions also carry the fixed `source` value
-`desktop_mcp`.
+version of the TokenMoth CLI (e.g. `0.1.9`). Token counts are split by model, main thread
+or subagent, fast mode, prompts over 100k tokens and cache lifetime, with a number for the
+counting version. Outside a git repo, the folder's name stands in for the repo. Claude
+Desktop sessions also carry the fixed `source` value `desktop_mcp`.
 Never sent: transcript content, prompts, code, file paths, usernames, env vars.
 Each payload is a whitelist enforced by a unit test
 (`telemetry_body_only_whitelisted_fields_no_absolute_path`,

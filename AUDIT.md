@@ -27,6 +27,32 @@ message has a `message.usage` object with the four counts.
 **Correction:** `tokenmoth report` reads `transcript_path`, sums `usage` across
 messages, then POSTs the aggregate. The hook payload is *not* forwarded verbatim.
 
+**Correction 2 (#344):** summing every line is wrong in four ways, all fixed since
+counting version 2:
+
+- One response spans several transcript lines (one per content block), each with the
+  same `usage`. `usage` is kept once per `message.id`, across all files of the session.
+- Subagents write their own files, `<session id>/subagents/agent-*.jsonl` beside the
+  main transcript (older versions: `agent-*.jsonl` in the project folder, or
+  `isSidechain` lines in the main file). They are read with their session and stay
+  separable (`usage_buckets[].subagent`). Per-turn data covers the main thread only.
+- One session can span several main files (a continuation names the session in its lines,
+  not in its file name). `backfill` counts them together. The live
+  report reads only the hook's transcript and the file named after the session, not every
+  project folder on each turn, so it can miss a continuation. A report that finds no line of its
+  session sends nothing: zeros would replace a good row.
+- Prices depend on the model **version**, cache lifetime, fast mode and, for some
+  models, prompt size. The table with its source and date is
+  `backend/crates/api/src/pricing.rs`; an unlisted version uses the newest listed one
+  of its family (`claude-3-…` ids the oldest), an unknown family the newest Opus, and the
+  dashboard says so. Batch
+  and US-only inference prices are not applied.
+
+Summaries without `counting_version` (CLI up to 0.1.9) are stored as version 1 and shown
+as old estimates. `tokenmoth backfill` replaces them while the transcript still exists; a
+row never goes back to a lower version. The API names the version it stores in
+`x-tokenmoth-counting-version`; without it `backfill` does not save its cutoff.
+
 ## Finding 2 — "Zero latency guaranteed" is false 🔴
 
 - `SessionEnd` fires at shutdown — it is **not** in the interactive typing loop, so

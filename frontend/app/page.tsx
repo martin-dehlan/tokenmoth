@@ -10,8 +10,9 @@ import AnnotatedChart from "@/components/AnnotatedChart";
 import Optimizer from "@/components/Optimizer";
 import Landing from "@/components/Landing";
 import BudgetBanner from "@/components/BudgetBanner";
+import OldEstimateNotice from "@/components/OldEstimateNotice";
 import { fetchDashboard, fetchBudget, fetchGroupSuggestions, fetchRepoGroups } from "@/lib/data";
-import { fmtTokens, fmtUsd, fmtChartLabel, padSeriesToWindow, chartUnitLabel, distinctDays } from "@/lib/format";
+import { fmtTokens, fmtUsd, fmtShare, fmtChartLabel, padSeriesToWindow, chartUnitLabel, distinctDays } from "@/lib/format";
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
 import { verifiedAccessToken } from "@/lib/auth";
 import { getTimezone } from "@/lib/tz";
@@ -43,7 +44,7 @@ export default async function Dashboard(
     fetchBudget(token),
     fetchRepoGroups(token),
   ]);
-  const { repos, series, models, trends, apiCostUsd, overheadByHook, mcpUsage, avgBaselineTokens, source, error } =
+  const { repos, series, models, trends, apiCostUsd, overheadByHook, mcpUsage, avgBaselineTokens, subagentTokens, subagentCostUsd, oldEstimateSessions, pricesAsOf, source, error } =
     dashboard;
   const live = source === "live";
 
@@ -104,6 +105,7 @@ export default async function Dashboard(
         )}
 
         {budget && <BudgetBanner budget={budget} />}
+        {oldEstimateSessions > 0 && <OldEstimateNotice sessions={oldEstimateSessions} />}
 
         {/* one elevated surface */}
         <div className="my-7 rounded-surface border border-line bg-surface shadow-surface overflow-hidden">
@@ -133,6 +135,13 @@ export default async function Dashboard(
                   title="estimated plugin/hook context injected per session"
                   hint="open a session for the per-plugin breakdown"
                 />
+                {subagentTokens > 0 && (
+                  <Annotation
+                    label="subagents"
+                    value={`${fmtShare(subagentTokens, grandTokens)} · ${fmtUsd(subagentCostUsd)}`}
+                    title={`${fmtTokens(subagentTokens)} of the tokens above were used by subagents`}
+                  />
+                )}
                 {ranked[0] && <Annotation label="busiest" value={ranked[0].repo} />}
                 {trends?.hasPrevious && trends.deltaPct !== null && (
                   <Annotation
@@ -181,7 +190,7 @@ export default async function Dashboard(
           {models.length > 0 && (
             <section className="px-4 sm:px-8 pt-7 pb-7 border-t border-hair">
               <h2 className="text-[10px] uppercase tracking-label text-muted mb-4">by model</h2>
-              <ModelBreakdown models={models} />
+              <ModelBreakdown models={models} pricesAsOf={pricesAsOf} />
             </section>
           )}
 

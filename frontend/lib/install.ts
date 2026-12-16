@@ -56,6 +56,14 @@ export function backfillCommand(method: Method, apiUrl: string): string {
   return method === "npm" ? `${NPX} backfill ${args}` : `tokenmoth backfill ${args}`;
 }
 
+// For sessions an older CLI counted (#344). Setup comes first: it points the hooks
+// at the new version, else the old one keeps sending old estimates. npm commands
+// are the same on every OS.
+export function recountCommands(apiUrl: string): [update: string, importAgain: string] {
+  const [update] = installSequence("npm", "macos", `--api-url ${apiUrl}`);
+  return [update, backfillCommand("npm", apiUrl)];
+}
+
 // Short caption shown under the install block. Only the script path has caveats
 // (PowerShell on Windows); npm is the same everywhere.
 export function methodNote(method: Method, os: Os): string | null {

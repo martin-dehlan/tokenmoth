@@ -1,3 +1,6 @@
+mod pricing;
+mod usage;
+
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -280,6 +283,13 @@ struct Telemetry {
     /// 0.1.9; another shape is stored as null, never refused.
     #[serde(default)]
     cli_version: Option<serde_json::Value>,
+    /// How the CLI counted (#344, migration 0019). CLI versions up to 0.1.9 do
+    /// not send it: 1, an old estimate.
+    #[serde(default = "first_counting_version")]
+    counting_version: i16,
+    /// The totals split by everything a price depends on (#344).
+    #[serde(default)]
+    usage_buckets: Vec<usage::Bucket>,
 }
 
 impl Telemetry {
@@ -307,6 +317,10 @@ impl Telemetry {
                 .zip(b)
                 .for_each(|(x, y)| *x = x.saturating_add(y))
         });
+        // Entries that end up under one name stay separate; every reader sums them.
+        for b in &mut self.usage_buckets {
+            b.model = clean_name(&b.model);
+        }
         // Only `{name: count}` is kept, the shape the dashboard reads.
         let breakdown: HashMap<String, i64> = match self.hook_overhead_breakdown {
             serde_json::Value::Object(m) => m
@@ -326,6 +340,10 @@ fn is_cli_version(v: &str) -> bool {
     v.split('.').count() == 3
         && v.split('.')
             .all(|p| (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn first_counting_version() -> i16 {
+    1
 }
 
 fn init_tracing() {
@@ -520,11 +538,19 @@ fn key_prefix(key: &str) -> String {
     key.chars().take(11).collect()
 }
 
+/// Tells the CLI which counting version this API stores (#344): a backfill saves
+/// its cutoff only when the API kept the rows as corrected ones.
+type Accepted = (StatusCode, [(&'static str, &'static str); 1]);
+const ACCEPTED: Accepted = (
+    StatusCode::ACCEPTED,
+    [("x-tokenmoth-counting-version", "2")],
+);
+
 async fn ingest(
     State(st): State<AppState>,
     headers: HeaderMap,
     Json(t): Json<Telemetry>,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<Accepted, (StatusCode, String)> {
     // Rate-limit before the DB hit (also throttles unauthenticated floods).
     let key = bearer(&headers).unwrap_or_default();
     let bucket = if key.is_empty() { "anon" } else { key.as_str() };
@@ -570,6 +596,24 @@ async fn ingest(
     }
 
     let t = t.without_paths();
+    if t.counting_version < 1 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "invalid counting_version".to_string(),
+        ));
+    }
+    let corrected = t.counting_version >= usage::CORRECT_COUNTING;
+    if corrected {
+        let totals = [
+            t.input_tokens,
+            t.cache_read_input_tokens,
+            t.cache_creation_input_tokens,
+            t.output_tokens,
+        ];
+        usage::check_buckets(&t.usage_buckets, totals)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    }
+    let buckets: &[usage::Bucket] = if corrected { &t.usage_buckets } else { &[] };
 
     // Idempotent per session_id (audit finding 5): re-fired SessionEnd updates
     // the row instead of double-counting cost.
@@ -579,8 +623,8 @@ async fn ingest(
           (user_id, session_id, repo, project_path, input_tokens, output_tokens,
            cache_read_input_tokens, cache_creation_input_tokens, model, hook_overhead_tokens,
            hook_overhead_breakdown, ended_at, mcp_servers, mcp_calls, baseline_tokens,
-           turn_count, turn_usage, model_usage, source, cli_version)
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, coalesce($12, now()), $13,$14,$15,$16,$17,$18,$19,$20)
+           turn_count, turn_usage, model_usage, source, cli_version, counting_version, usage_buckets)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, coalesce($12, now()), $13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
         on conflict (session_id) do update set
            input_tokens                = excluded.input_tokens,
            output_tokens               = excluded.output_tokens,
@@ -599,6 +643,8 @@ async fn ingest(
            model_usage                  = excluded.model_usage,
            source                       = excluded.source,
            cli_version                  = excluded.cli_version,
+           counting_version             = excluded.counting_version,
+           usage_buckets                = excluded.usage_buckets,
            -- live reports ($12 NULL) → now() (unchanged); backfill keeps real end time
            ended_at                     = coalesce($12, now())
         -- Owner guard: session_id is globally unique, so a conflict from a
@@ -606,6 +652,9 @@ async fn ingest(
         -- must NOT overwrite or re-attribute the first owner's row. The filter
         -- updates 0 rows in that case; we treat it as a benign no-op below.
         where token_logs.user_id = excluded.user_id
+          -- An older CLI (a second machine, an update not done yet) must not
+          -- replace corrected totals with its estimate (#344).
+          and token_logs.counting_version <= excluded.counting_version
         "#,
     )
     .bind(user_id)
@@ -633,21 +682,24 @@ async fn ingest(
             .and_then(|v| v.as_str())
             .filter(|v| is_cli_version(v)),
     )
+    .bind(t.counting_version)
+    .bind(sqlx::types::Json(buckets))
     .execute(&st.db)
     .await
     .map_err(internal)?;
 
     // 0 rows affected on conflict → the session_id already belongs to another
-    // user and the owner guard rejected the write. Return success without
+    // user, or the row was counted by a newer CLI. Return success without
     // leaking that the id exists (and skip the analytics event — nothing was
     // ingested for this caller).
     if res.rows_affected() == 0 {
         tracing::warn!(
             session_id = %t.session_id,
             user_id = %user_id,
-            "ingest rejected: session_id owned by another user (owner guard)"
+            counting_version = t.counting_version,
+            "ingest skipped: session_id owned by another user, or stored with a newer counting version"
         );
-        return Ok(StatusCode::ACCEPTED);
+        return Ok(ACCEPTED);
     }
 
     // Product analytics: ingestion milestone (#26). Fire-and-forget, env-gated.
@@ -657,7 +709,7 @@ async fn ingest(
         session_tracked_props(&t),
     );
 
-    Ok(StatusCode::ACCEPTED)
+    Ok(ACCEPTED)
 }
 
 /// What `session_tracked` sends to PostHog. No repo name: it never goes to
@@ -698,71 +750,6 @@ fn posthog_capture(distinct_id: String, event: &'static str, properties: serde_j
 
 // ---- GET /v1/repos : per-repo rollups for the dashboard -------------------
 
-/// Blended Claude Opus price, USD per 1M tokens. Authoritative here so the
-/// frontend never has to know pricing (issue #2).
-struct Price;
-impl Price {
-    const INPUT: f64 = 5.0;
-    const OUTPUT: f64 = 25.0;
-    const CACHE_READ: f64 = 0.5;
-    const CACHE_WRITE: f64 = 6.25;
-}
-
-/// Estimated USD cost from raw token sums, rounded to cents.
-fn cost_usd(input: i64, output: i64, cache_read: i64, cache_creation: i64) -> f64 {
-    let c = (input as f64 * Price::INPUT
-        + output as f64 * Price::OUTPUT
-        + cache_read as f64 * Price::CACHE_READ
-        + cache_creation as f64 * Price::CACHE_WRITE)
-        / 1_000_000.0;
-    (c * 100.0).round() / 100.0
-}
-
-/// Per-model API pay-as-you-go rates, USD per 1M tokens (#72/#73). Matched by
-/// family prefix; null/unknown falls back to Opus. Cache read = 10% of input,
-/// cache write = 125% of input.
-struct ModelPrice {
-    input: f64,
-    output: f64,
-    cache_read: f64,
-    cache_write: f64,
-}
-
-fn price_for(model: Option<&str>) -> ModelPrice {
-    let m = model.unwrap_or("").to_ascii_lowercase();
-    let (input, output) = if m.contains("haiku") {
-        (1.0, 5.0)
-    } else if m.contains("sonnet") {
-        (3.0, 15.0)
-    } else if m.contains("fable") || m.contains("mythos") {
-        (10.0, 50.0)
-    } else {
-        (5.0, 25.0) // opus / unknown fallback
-    };
-    ModelPrice {
-        input,
-        output,
-        cache_read: input * 0.10,
-        cache_write: input * 1.25,
-    }
-}
-
-/// API-equivalent cost for one model's token totals (not rounded — sum first).
-fn cost_for(
-    model: Option<&str>,
-    input: i64,
-    output: i64,
-    cache_read: i64,
-    cache_creation: i64,
-) -> f64 {
-    let p = price_for(model);
-    (input as f64 * p.input
-        + output as f64 * p.output
-        + cache_read as f64 * p.cache_read
-        + cache_creation as f64 * p.cache_write)
-        / 1_000_000.0
-}
-
 #[derive(Deserialize)]
 struct ReposQuery {
     /// Time window: `24h`, `7d`, `30d`, or `all`. Defaults to `30d`.
@@ -796,8 +783,28 @@ struct RepoOut {
     cache_creation_tokens: i64,
     hook_overhead_tokens: i64,
     total_tokens: i64,
+    /// Part of `total_tokens` used by subagents (#344).
+    subagent_tokens: i64,
     estimated_cost_usd: f64,
     last_active: DateTime<Utc>,
+}
+
+impl RepoOut {
+    fn from_row(r: RepoRow, costs: &HashMap<String, f64>, subagent: &HashMap<String, i64>) -> Self {
+        RepoOut {
+            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
+            subagent_tokens: subagent.get(&r.repo).copied().unwrap_or(0),
+            estimated_cost_usd: costs.get(&r.repo).copied().unwrap_or(0.0),
+            repo: r.repo,
+            sessions: r.sessions,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
+            hook_overhead_tokens: r.hook_overhead_tokens,
+            last_active: r.last_active,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -848,25 +855,14 @@ async fn list_repos(
     .await
     .map_err(internal)?;
 
+    let usage = usage::fetch(&st.db, user_id, cutoff, "day", "UTC", None)
+        .await
+        .map_err(internal)?;
+    let repo_costs = usage::cost_by(&usage, |u| u.repo.clone());
+    let subagent_tokens = usage::subagent_tokens_by_repo(&usage);
     let repos = rows
         .into_iter()
-        .map(|r| RepoOut {
-            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            estimated_cost_usd: cost_usd(
-                r.input_tokens,
-                r.output_tokens,
-                r.cache_read_tokens,
-                r.cache_creation_tokens,
-            ),
-            repo: r.repo,
-            sessions: r.sessions,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens,
-            cache_creation_tokens: r.cache_creation_tokens,
-            hook_overhead_tokens: r.hook_overhead_tokens,
-            last_active: r.last_active,
-        })
+        .map(|r| RepoOut::from_row(r, &repo_costs, &subagent_tokens))
         .collect();
 
     Ok(Json(ReposResponse {
@@ -957,6 +953,21 @@ struct SeriesPoint {
     estimated_cost_usd: f64,
 }
 
+impl SeriesPoint {
+    fn from_row(r: SeriesRow, costs: &HashMap<DateTime<Utc>, f64>) -> Self {
+        SeriesPoint {
+            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
+            estimated_cost_usd: costs.get(&r.day).copied().unwrap_or(0.0),
+            day: r.day,
+            sessions: r.sessions,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct SeriesResponse {
     repo: String,
@@ -1014,23 +1025,13 @@ async fn repo_series(
     .await
     .map_err(internal)?;
 
+    let usage = usage::fetch(&st.db, user_id, cutoff, unit, &tz, Some(&name))
+        .await
+        .map_err(internal)?;
+    let day_costs = usage::cost_by(&usage, |u| u.day);
     let points = rows
         .into_iter()
-        .map(|r| SeriesPoint {
-            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            estimated_cost_usd: cost_usd(
-                r.input_tokens,
-                r.output_tokens,
-                r.cache_read_tokens,
-                r.cache_creation_tokens,
-            ),
-            day: r.day,
-            sessions: r.sessions,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens,
-            cache_creation_tokens: r.cache_creation_tokens,
-        })
+        .map(|r| SeriesPoint::from_row(r, &day_costs))
         .collect();
 
     Ok(Json(SeriesResponse {
@@ -1438,23 +1439,13 @@ async fn account_series(
     .await
     .map_err(internal)?;
 
+    let usage = usage::fetch(&st.db, user_id, cutoff, unit, &tz, None)
+        .await
+        .map_err(internal)?;
+    let day_costs = usage::cost_by(&usage, |u| u.day);
     let points = rows
         .into_iter()
-        .map(|r| SeriesPoint {
-            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            estimated_cost_usd: cost_usd(
-                r.input_tokens,
-                r.output_tokens,
-                r.cache_read_tokens,
-                r.cache_creation_tokens,
-            ),
-            day: r.day,
-            sessions: r.sessions,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens,
-            cache_creation_tokens: r.cache_creation_tokens,
-        })
+        .map(|r| SeriesPoint::from_row(r, &day_costs))
         .collect();
 
     Ok(Json(AccountSeriesResponse {
@@ -1595,43 +1586,6 @@ async fn revoke_key(
 
 // ---- GET /v1/models : per-model rollup (#27) -------------------------------
 
-/// Per-model token rollup over a window. Binds $1 = user_id, $2 = cutoff.
-/// Reads the real per-model split from `model_usage` (#model-breakdown); rows
-/// from a CLI that predates it (model_usage '{}') fall back to the session-level
-/// `model` column so historical data isn't dropped. Shared by /v1/models and
-/// the dashboard so the two never diverge.
-const MODEL_ROLLUP_SQL: &str = r#"
-        with per_model as (
-            select e.key                        as model,
-                   (e.value->>0)::bigint        as input_tokens,
-                   (e.value->>1)::bigint        as cache_read_tokens,
-                   (e.value->>2)::bigint        as cache_creation_tokens,
-                   (e.value->>3)::bigint        as output_tokens,
-                   session_id
-            from token_logs
-                 cross join lateral jsonb_each(model_usage) as e
-            where user_id = $1 and ($2::timestamptz is null or ended_at >= $2)
-                  and model_usage <> '{}'::jsonb
-            union all
-            select coalesce(nullif(model, ''), 'unknown'),
-                   input_tokens, cache_read_input_tokens, cache_creation_input_tokens,
-                   output_tokens, session_id
-            from token_logs
-            where user_id = $1 and ($2::timestamptz is null or ended_at >= $2)
-                  and model_usage = '{}'::jsonb
-        )
-        select model,
-               count(distinct session_id)::bigint              as sessions,
-               coalesce(sum(input_tokens), 0)::bigint          as input_tokens,
-               coalesce(sum(output_tokens), 0)::bigint         as output_tokens,
-               coalesce(sum(cache_read_tokens), 0)::bigint     as cache_read_tokens,
-               coalesce(sum(cache_creation_tokens), 0)::bigint as cache_creation_tokens
-        from per_model
-        group by model
-        order by (coalesce(sum(input_tokens),0) + coalesce(sum(output_tokens),0)
-                + coalesce(sum(cache_creation_tokens),0)) desc
-"#;
-
 #[derive(sqlx::FromRow)]
 struct ModelRow {
     model: String,
@@ -1651,6 +1605,26 @@ struct ModelOut {
     output_tokens: i64,
     cache_read_tokens: i64,
     cache_creation_tokens: i64,
+    /// API-equivalent cost of these tokens (#344).
+    estimated_cost_usd: f64,
+    /// False: the price list does not name this version, a fallback price is used.
+    price_listed: bool,
+}
+
+impl ModelOut {
+    fn from_row(r: ModelRow, costs: &HashMap<String, f64>) -> Self {
+        ModelOut {
+            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
+            estimated_cost_usd: costs.get(&r.model).copied().unwrap_or(0.0),
+            price_listed: pricing::is_listed(&r.model),
+            model: r.model,
+            sessions: r.sessions,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
+        }
+    }
 }
 
 async fn list_models(
@@ -1663,24 +1637,20 @@ async fn list_models(
     let cutoff =
         parse_since(&since).ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
 
-    let rows: Vec<ModelRow> = sqlx::query_as(MODEL_ROLLUP_SQL)
+    let rows: Vec<ModelRow> = sqlx::query_as(usage::MODEL_ROLLUP_SQL)
         .bind(user_id)
         .bind(cutoff)
         .fetch_all(&st.db)
         .await
         .map_err(internal)?;
 
+    let usage = usage::fetch(&st.db, user_id, cutoff, "day", "UTC", None)
+        .await
+        .map_err(internal)?;
+    let model_costs = usage::cost_by(&usage, |u| u.model.clone());
     let out = rows
         .into_iter()
-        .map(|r| ModelOut {
-            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            model: r.model,
-            sessions: r.sessions,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens,
-            cache_creation_tokens: r.cache_creation_tokens,
-        })
+        .map(|r| ModelOut::from_row(r, &model_costs))
         .collect();
     Ok(Json(out))
 }
@@ -1810,6 +1780,13 @@ struct DashboardResponse {
     mcp_usage: Vec<McpUsageOut>,
     /// Avg measured first-call context across call-tracking sessions (#152).
     avg_baseline_tokens: i64,
+    /// Part of the window's tokens and cost used by subagents (#344).
+    subagent_tokens: i64,
+    subagent_cost_usd: f64,
+    /// Sessions counted by a CLI before #344 and not imported again since.
+    old_estimate_sessions: i64,
+    /// Day the price table was compared with the official list.
+    prices_as_of: &'static str,
 }
 
 async fn dashboard(
@@ -1824,7 +1801,7 @@ async fn dashboard(
         "invalid `since` (use 24h|7d|30d|90d|all)".to_string(),
     ))?;
 
-    // The seven blocks below are independent reads over (user_id, cutoff); run
+    // The blocks below are independent reads over (user_id, cutoff); run
     // them concurrently via try_join! so wall time is bounded by the slowest
     // query, not the sum (#audit perf). With TOKENMOTH_DB_MAX_CONN=1 they
     // serialize on the pool exactly as before — strictly no worse.
@@ -1874,7 +1851,7 @@ async fn dashboard(
     .fetch_all(&st.db);
 
     // 3) per-model rollups
-    let model_fut = sqlx::query_as::<_, ModelRow>(MODEL_ROLLUP_SQL)
+    let model_fut = sqlx::query_as::<_, ModelRow>(usage::MODEL_ROLLUP_SQL)
         .bind(user_id)
         .bind(cutoff)
         .fetch_all(&st.db);
@@ -1961,6 +1938,24 @@ async fn dashboard(
     .bind(cutoff)
     .fetch_one(&st.db);
 
+    // 8) usage per repo, day and model: every cost figure comes from it (#344)
+    let usage_fut = usage::fetch(&st.db, user_id, cutoff, unit, &tz, None);
+
+    // 9) sessions an older CLI counted. Desktop sessions are reported by the
+    // model itself, not counted from a transcript: importing cannot fix those.
+    let old_estimates_fut = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from token_logs
+        where user_id = $1 and ($2::timestamptz is null or ended_at >= $2)
+          and counting_version < $3 and source <> 'desktop_mcp'
+        "#,
+    )
+    .bind(user_id)
+    .bind(cutoff)
+    .bind(usage::CORRECT_COUNTING)
+    .fetch_one(&st.db);
+
     let (
         repo_rows,
         series_rows,
@@ -1969,6 +1964,8 @@ async fn dashboard(
         overhead_by_hook,
         mcp_usage,
         avg_baseline_tokens,
+        usage,
+        old_estimate_sessions,
     ) = tokio::try_join!(
         repo_fut,
         series_fut,
@@ -1976,75 +1973,33 @@ async fn dashboard(
         trend_fut,
         hook_fut,
         mcp_fut,
-        baseline_fut
+        baseline_fut,
+        usage_fut,
+        old_estimates_fut
     )
     .map_err(internal)?;
 
+    let repo_costs = usage::cost_by(&usage, |u| u.repo.clone());
+    let day_costs = usage::cost_by(&usage, |u| u.day);
+    let model_costs = usage::cost_by(&usage, |u| u.model.clone());
+    let subagent_tokens = usage::subagent_tokens_by_repo(&usage);
+
     let repos = repo_rows
         .into_iter()
-        .map(|r| RepoOut {
-            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            estimated_cost_usd: cost_usd(
-                r.input_tokens,
-                r.output_tokens,
-                r.cache_read_tokens,
-                r.cache_creation_tokens,
-            ),
-            repo: r.repo,
-            sessions: r.sessions,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens,
-            cache_creation_tokens: r.cache_creation_tokens,
-            hook_overhead_tokens: r.hook_overhead_tokens,
-            last_active: r.last_active,
-        })
+        .map(|r| RepoOut::from_row(r, &repo_costs, &subagent_tokens))
         .collect();
 
     let series = series_rows
         .into_iter()
-        .map(|r| SeriesPoint {
-            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            estimated_cost_usd: cost_usd(
-                r.input_tokens,
-                r.output_tokens,
-                r.cache_read_tokens,
-                r.cache_creation_tokens,
-            ),
-            day: r.day,
-            sessions: r.sessions,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens,
-            cache_creation_tokens: r.cache_creation_tokens,
-        })
+        .map(|r| SeriesPoint::from_row(r, &day_costs))
         .collect();
 
-    // API-equivalent cost, priced per model (#72/#73), summed then rounded to cents.
-    let api_cost_raw: f64 = model_rows
-        .iter()
-        .map(|r| {
-            cost_for(
-                Some(&r.model),
-                r.input_tokens,
-                r.output_tokens,
-                r.cache_read_tokens,
-                r.cache_creation_tokens,
-            )
-        })
-        .sum();
-    let api_cost_usd = (api_cost_raw * 100.0).round() / 100.0;
+    // API-equivalent cost, priced per model version (#72/#73/#344).
+    let api_cost_usd = usage::total_cost(&usage);
+    let subagent_cost_usd = usage::total_cost(usage.iter().filter(|u| u.subagent));
     let models = model_rows
         .into_iter()
-        .map(|r| ModelOut {
-            total_tokens: r.input_tokens + r.output_tokens + r.cache_creation_tokens,
-            model: r.model,
-            sessions: r.sessions,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            cache_read_tokens: r.cache_read_tokens,
-            cache_creation_tokens: r.cache_creation_tokens,
-        })
+        .map(|r| ModelOut::from_row(r, &model_costs))
         .collect();
 
     let delta_pct = if has_previous && trow.previous_tokens > 0 {
@@ -2081,6 +2036,10 @@ async fn dashboard(
         overhead_by_hook,
         mcp_usage,
         avg_baseline_tokens,
+        subagent_tokens: subagent_tokens.values().sum(),
+        subagent_cost_usd,
+        old_estimate_sessions,
+        prices_as_of: pricing::PRICES_AS_OF,
     }))
 }
 
@@ -2103,6 +2062,8 @@ struct SessionRow {
     turn_count: i64,
     ended_at: DateTime<Utc>,
     source: String,
+    subagent_tokens: i64,
+    counting_version: i16,
 }
 
 #[derive(Serialize)]
@@ -2129,6 +2090,10 @@ struct SessionOut {
     ended_at: DateTime<Utc>,
     /// "claude_code_hook" (default) or "desktop_mcp" (#82).
     source: String,
+    /// Part of `total_tokens` used by subagents (#344).
+    subagent_tokens: i64,
+    /// Counted by a CLI before #344 and not imported again since.
+    old_estimate: bool,
 }
 
 impl From<SessionRow> for SessionOut {
@@ -2149,6 +2114,8 @@ impl From<SessionRow> for SessionOut {
             baseline_tokens: r.baseline_tokens,
             turn_count: r.turn_count,
             ended_at: r.ended_at,
+            subagent_tokens: r.subagent_tokens,
+            old_estimate: r.counting_version < usage::CORRECT_COUNTING && r.source != "desktop_mcp",
             source: r.source,
         }
     }
@@ -2178,7 +2145,11 @@ async fn list_sessions(
                t.cache_read_input_tokens as cache_read_tokens,
                t.cache_creation_input_tokens as cache_creation_tokens,
                t.hook_overhead_tokens, t.hook_overhead_breakdown, t.mcp_servers, t.mcp_calls,
-               t.baseline_tokens, t.turn_count, t.ended_at, t.source
+               t.baseline_tokens, t.turn_count, t.ended_at, t.source, t.counting_version,
+               (select coalesce(sum(b.input + b.output + b.cache_write_5m + b.cache_write_1h), 0)::bigint
+                  from jsonb_to_recordset(t.usage_buckets) as b(subagent boolean, input bigint,
+                       output bigint, cache_write_5m bigint, cache_write_1h bigint)
+                 where b.subagent) as subagent_tokens
         from token_logs t
         left join repo_aliases a
                on a.user_id = t.user_id and a.repo = t.repo
@@ -2216,6 +2187,9 @@ struct SessionDetailOut {
     session: SessionOut,
     /// [[input, cache_read, cache_creation, output], ...] per API call.
     turn_usage: Vec<[i64; 4]>,
+    /// [input, cache_read, cache_creation, output] of the subagents (#344). The
+    /// turn series is the main thread only; the totals minus this match it.
+    subagent_usage: [i64; 4],
 }
 
 #[derive(sqlx::FromRow)]
@@ -2223,6 +2197,7 @@ struct SessionDetailRow {
     #[sqlx(flatten)]
     session: SessionRow,
     turn_usage: sqlx::types::Json<Vec<[i64; 4]>>,
+    usage_buckets: sqlx::types::Json<Vec<usage::Bucket>>,
 }
 
 async fn get_session(
@@ -2239,8 +2214,13 @@ async fn get_session(
                cache_read_input_tokens as cache_read_tokens,
                cache_creation_input_tokens as cache_creation_tokens,
                hook_overhead_tokens, hook_overhead_breakdown, mcp_servers, mcp_calls,
-               baseline_tokens, turn_count, turn_usage, ended_at, source
-        from token_logs
+               baseline_tokens, turn_count, turn_usage, usage_buckets, ended_at, source,
+               counting_version,
+               (select coalesce(sum(b.input + b.output + b.cache_write_5m + b.cache_write_1h), 0)::bigint
+                  from jsonb_to_recordset(t.usage_buckets) as b(subagent boolean, input bigint,
+                       output bigint, cache_write_5m bigint, cache_write_1h bigint)
+                 where b.subagent) as subagent_tokens
+        from token_logs t
         where user_id = $1 and session_id = $2
         "#,
     )
@@ -2254,6 +2234,7 @@ async fn get_session(
     Ok(Json(SessionDetailOut {
         session: SessionOut::from(r.session),
         turn_usage: r.turn_usage.0,
+        subagent_usage: usage::subagent_usage(&r.usage_buckets),
     }))
 }
 
@@ -2450,33 +2431,18 @@ async fn get_budget(
         .fetch_one(&st.db)
         .await
         .map_err(internal)?;
-    // Month-to-date spend priced PER MODEL via the same rollup + cost_for the
-    // dashboard hero uses (#72), so the budget banner and the hero figure agree.
+    // Month-to-date spend priced PER MODEL version, the same way as the
+    // dashboard hero (#72, #344), so the budget banner and the hero figure agree.
     let month_start = {
         use chrono::{Datelike, TimeZone};
         let now = Utc::now();
         Utc.with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
             .unwrap()
     };
-    let model_rows: Vec<ModelRow> = sqlx::query_as(MODEL_ROLLUP_SQL)
-        .bind(user_id)
-        .bind(month_start)
-        .fetch_all(&st.db)
+    let usage = usage::fetch(&st.db, user_id, Some(month_start), "day", "UTC", None)
         .await
         .map_err(internal)?;
-    let spend_raw: f64 = model_rows
-        .iter()
-        .map(|r| {
-            cost_for(
-                Some(&r.model),
-                r.input_tokens,
-                r.output_tokens,
-                r.cache_read_tokens,
-                r.cache_creation_tokens,
-            )
-        })
-        .sum();
-    let spend = (spend_raw * 100.0).round() / 100.0;
+    let spend = usage::total_cost(&usage);
     let pct = if budget > 0.0 {
         (spend / budget * 1000.0).round() / 10.0
     } else {
@@ -3041,46 +3007,6 @@ mod tests {
         assert!(rl.check("a", t0));
         assert!(!rl.check("a", t0)); // a exhausted
         assert!(rl.check("b", t0)); // b independent
-    }
-
-    #[test]
-    fn cost_rounds_to_cents() {
-        // 1M input @ $5 = $5.00 exactly.
-        assert_eq!(cost_usd(1_000_000, 0, 0, 0), 5.0);
-        assert_eq!(cost_usd(0, 0, 0, 0), 0.0);
-    }
-
-    #[test]
-    fn api_cost_prices_per_model_family() {
-        // 1M input + 1M output, by family.
-        assert_eq!(
-            cost_for(Some("claude-opus-4-8"), 1_000_000, 1_000_000, 0, 0),
-            30.0
-        ); // 5 + 25
-        assert_eq!(
-            cost_for(Some("claude-sonnet-4-6"), 1_000_000, 1_000_000, 0, 0),
-            18.0
-        ); // 3 + 15
-        assert_eq!(
-            cost_for(Some("claude-haiku-4-5"), 1_000_000, 1_000_000, 0, 0),
-            6.0
-        ); // 1 + 5
-           // fable / mythos family → $10 / $50 per MTok.
-        assert_eq!(
-            cost_for(Some("claude-fable-5"), 1_000_000, 1_000_000, 0, 0),
-            60.0
-        ); // 10 + 50
-        assert_eq!(
-            cost_for(Some("claude-mythos-1"), 1_000_000, 1_000_000, 0, 0),
-            60.0
-        );
-        // null/unknown → Opus fallback.
-        assert_eq!(cost_for(None, 1_000_000, 0, 0, 0), 5.0);
-        assert_eq!(cost_for(Some("mystery"), 1_000_000, 0, 0, 0), 5.0);
-        // cache read = 10% input, cache write = 125% input (Opus).
-        assert!((cost_for(Some("opus"), 0, 0, 1_000_000, 1_000_000) - (0.5 + 6.25)).abs() < 1e-9);
-        // cache multipliers track the family's input price (fable).
-        assert!((cost_for(Some("fable"), 0, 0, 1_000_000, 1_000_000) - (1.0 + 12.5)).abs() < 1e-9);
     }
 
     #[test]

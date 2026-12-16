@@ -23,6 +23,12 @@ export function fmtUsd(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
+// Part of a total as a whole percentage; a small part never reads as nothing.
+export function fmtShare(part: number, total: number): string {
+  const p = total > 0 ? (part / total) * 100 : 0;
+  return p >= 1 ? `${Math.round(p)}%` : p > 0 ? "<1%" : "0%";
+}
+
 // ISO timestamp -> "2m ago". Non-date strings (demo labels) pass through.
 export function relativeTime(value: string): string {
   const t = Date.parse(value);

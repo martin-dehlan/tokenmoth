@@ -8,6 +8,7 @@ import {
   chartUnitLabel,
   distinctDays,
   fmtChartLabel,
+  fmtShare,
   fmtTokens,
   fmtUsd,
   padSeriesToWindow,
@@ -123,4 +124,11 @@ test("fmtChartLabel shows local time for hour windows and local day otherwise", 
   assert.equal(fmtChartLabel("2026-12-05T03:30:00Z", "24h", "America/New_York"), "22:30");
   assert.equal(fmtChartLabel("2026-12-05T03:30:00Z", "30d", "America/New_York"), "12-04");
   assert.equal(fmtChartLabel("not a date", "30d", "UTC"), "not a date");
+});
+
+test("fmtShare: whole percentages, small parts stay visible, no total is 0%", () => {
+  assert.equal(fmtShare(545, 2717), "20%");
+  assert.equal(fmtShare(1, 1000), "<1%");
+  assert.equal(fmtShare(0, 1000), "0%");
+  assert.equal(fmtShare(5, 0), "0%");
 });

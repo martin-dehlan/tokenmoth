@@ -130,7 +130,7 @@ export default function CostAnatomy({
 
       {total > 0 && setupShare > 0 && (
         <p className="text-[10px] text-faint leading-relaxed max-w-prose">
-          {Math.round((setupShare / total) * 100)}% of this session went into re-reading the
+          {Math.round((setupShare / total) * 100)}% of the tokens above went into re-reading the
           fixed setup (system prompt, tool &amp; MCP schemas, hooks) on every call. A leaner
           setup or an earlier /clear shrinks exactly this share.
         </p>
