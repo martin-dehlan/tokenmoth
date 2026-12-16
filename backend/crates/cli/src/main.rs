@@ -958,6 +958,7 @@ fn cmd_group(action: &GroupCmd) -> anyhow::Result<()> {
         }
         GroupCmd::Rm { group, member, key, api_url } => {
             let key = need_key(key.as_deref())?;
+            refuse_paths(std::iter::once(group.as_str()).chain(member.as_deref()))?;
             let mut req = client
                 .delete(format!(
                     "{}/v1/repo-groups/{}",
@@ -1021,6 +1022,15 @@ fn group_auto(
     Ok(())
 }
 
+/// PRIVACY: repo and group names are typed by hand, so a path is refused here,
+/// before the request (#349).
+fn refuse_paths<'a>(mut names: impl Iterator<Item = &'a str>) -> anyhow::Result<()> {
+    if names.any(has_separator) {
+        anyhow::bail!("use the repo name as the dashboard shows it, not a path; nothing was sent");
+    }
+    Ok(())
+}
+
 /// POST one merge and print what was folded.
 fn merge_group(
     client: &reqwest::blocking::Client,
@@ -1029,6 +1039,7 @@ fn merge_group(
     group: &str,
     repos: &[String],
 ) -> anyhow::Result<()> {
+    refuse_paths(std::iter::once(group).chain(repos.iter().map(String::as_str)))?;
     let body = serde_json::json!({ "group": group, "repos": repos });
     let res = client
         .post(format!("{}/v1/repo-groups", api_url.trim_end_matches('/')))
@@ -1485,7 +1496,15 @@ fn desktop_telemetry_body(session_id: &str, args: &Value) -> Value {
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .map(|p| resolve_repo(Some(p), &HashMap::new(), &HashMap::new()))
+        .map(|p| {
+            // git only for an absolute local path: a plain name would be looked up
+            // in this process' folder, and `\\\\host` would contact that host.
+            if Path::new(p).is_absolute() && !p.starts_with("//") && !p.starts_with("\\\\") {
+                resolve_repo(Some(p), &HashMap::new(), &HashMap::new())
+            } else {
+                name_only(p)
+            }
+        })
         .unwrap_or_else(|| "Claude Desktop".to_string());
     json!({
         "session_id": session_id,
@@ -1960,12 +1979,15 @@ fn git_repo_name(cwd: &str) -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    let top = String::from_utf8(out.stdout).ok()?;
-    let name = top.trim().rsplit(['/', '\\']).next()?.to_string();
+    toplevel_name(String::from_utf8(out.stdout).ok()?.trim())
+}
+
+fn toplevel_name(top: &str) -> Option<String> {
+    let name = top.rsplit(['/', '\\']).next()?.to_string();
     // A git toplevel should never be a drive/filesystem root, but guard anyway so
     // a pathological repo can't surface as `D:` / `/`. A home directory under git
     // (dotfiles) is no project either, and its name is the username.
-    if is_repo_rootish(&name) || is_home(top.trim()) {
+    if is_repo_rootish(&name) || is_home(top) {
         None
     } else {
         Some(name)
@@ -2010,17 +2032,38 @@ fn has_separator(s: &str) -> bool {
     s.contains(['/', '\\'])
 }
 
-/// The user's home directory, or any `…/Users/<name>` / `…/home/<name>`: the last
-/// segment is a username, which never leaves the machine.
+/// The user's home directory, or `Users/<name>` / `home/<name>` at a filesystem
+/// root: the last segment is a username, which never leaves the machine. A folder
+/// called `home` deeper down (`/srv/code/home/app`) is an ordinary parent.
 fn is_home(path: &str) -> bool {
     if home_dir().is_some_and(|h| norm_path(&h) == norm_path(path)) {
         return true;
     }
-    let mut segments = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
-    segments.next();
-    segments
-        .next()
-        .is_some_and(|p| p.eq_ignore_ascii_case("users") || p.eq_ignore_ascii_case("home"))
+    let segments: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let [root @ .., parent, _name] = segments.as_slice() else {
+        return false;
+    };
+    // "C:", "file:", the "c" of "/mnt/c" and "/c", and the known mount points.
+    let is_root = |s: &&str| {
+        s.ends_with(':')
+            || s.len() == 1
+            || ["mnt", "cygdrive", "var", "usr", "export", "System", "Volumes", "Data"].contains(s)
+    };
+    let absolute = path.starts_with(['/', '\\']) || segments[0].ends_with(':');
+    let wsl = root.len() == 2 && root[0].to_ascii_lowercase().starts_with("wsl");
+    absolute
+        && (parent.eq_ignore_ascii_case("users") || parent.eq_ignore_ascii_case("home"))
+        && (wsl || root.iter().all(is_root))
+}
+
+/// `~name`, or a whole path folded into one name the way Claude Code names its
+/// project folders (`-Users-name-repo`, `C--Users-name-repo`).
+fn hides_username(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let n = n.split_once("--").filter(|(d, _)| d.len() == 1).map_or(n.as_str(), |(_, r)| r);
+    n.starts_with('~')
+        || ["-users-", "-home-"].iter().any(|p| n.starts_with(p))
+        || (n.len() < name.len() && (n.starts_with("users-") || n.starts_with("home-")))
 }
 
 /// PRIVACY: what every name field passes before it is sent. A plain name stays as
@@ -2028,7 +2071,7 @@ fn is_home(path: &str) -> bool {
 /// becomes "unknown".
 fn name_only(raw: &str) -> String {
     let name = repo_from_path(raw);
-    if is_home(raw) || is_repo_rootish(&name) {
+    if is_home(raw) || is_repo_rootish(&name) || hides_username(&name) {
         "unknown".to_string()
     } else {
         name
@@ -2761,7 +2804,7 @@ mod tests {
 
     /// Paths a sender could be handed. None of them exists as a git repo, and
     /// "moth" stands for the username.
-    const PATHS: [(&str, &str); 7] = [
+    const PATHS: [(&str, &str); 13] = [
         ("/Users/moth/secret-client/app", "app"),
         ("/home/moth/secret-client/app/", "app"),
         ("C:\\Users\\moth\\secret-client\\app", "app"),
@@ -2769,6 +2812,12 @@ mod tests {
         ("file:///Users/moth/secret-client/app", "app"),
         ("/Users/moth", "unknown"),
         ("C:\\Users\\moth\\", "unknown"),
+        ("/Users//moth", "unknown"),
+        ("/mnt/c/Users/moth", "unknown"),
+        ("\\\\wsl$\\Ubuntu\\home\\moth", "unknown"),
+        ("/x/~moth", "unknown"),
+        ("/x/-Users-moth-secret-client-app", "unknown"),
+        ("C:\\x\\C--Users-moth-secret-client-app", "unknown"),
     ];
 
     fn assert_no_path(body: &Value) {
@@ -2850,18 +2899,38 @@ mod tests {
     }
 
     #[test]
-    fn a_home_directory_under_git_is_not_a_repo() {
+    fn only_a_home_directory_at_a_root_is_not_a_repo() {
         // Dotfiles in git: the toplevel's name would be the username.
-        let root = std::env::temp_dir().join(format!("tm_home_git_{}", std::process::id()));
-        let home = root.join("Users").join("moth");
-        std::fs::create_dir_all(home.join("notes")).unwrap();
-        let init = std::process::Command::new("git").args(["init", "-q"]).arg(&home).status();
-        assert!(init.unwrap().success());
-        let notes = home.join("notes").to_string_lossy().into_owned();
-        assert_eq!(git_repo_name(&home.to_string_lossy()), None);
-        assert_eq!(git_repo_name(&notes), None);
-        assert_eq!(resolve_repo(Some(&notes), &HashMap::new(), &HashMap::new()), "notes");
-        let _ = std::fs::remove_dir_all(&root);
+        for top in ["/Users/moth", "/home/moth", "/var/home/moth", "C:/Users/moth"] {
+            assert_eq!(toplevel_name(top), None, "{top}");
+        }
+        for (top, name) in [
+            ("/Users/moth/work/home/dashboard", "dashboard"),
+            ("/srv/code/users/api", "api"),
+            ("D:/work/home/app", "app"),
+            ("/Users/moth/home-assistant", "home-assistant"),
+        ] {
+            assert_eq!(toplevel_name(top).as_deref(), Some(name));
+            assert_eq!(name_only(top), name);
+        }
+    }
+
+    #[test]
+    fn group_commands_refuse_a_path_before_the_request() {
+        // The URL is not reachable, so any request would give another error.
+        let url = "http://127.0.0.1:1".to_string();
+        let path = "/Users/moth/secret-client/app".to_string();
+        let key = Some("tm_x".to_string());
+        let (u, k) = (url.clone(), key.clone());
+        for action in [
+            GroupCmd::Add { repos: vec![path.clone()], group: "g".into(), key: k.clone(), api_url: u.clone() },
+            GroupCmd::Add { repos: vec!["a".into()], group: path.clone(), key: k.clone(), api_url: u.clone() },
+            GroupCmd::Rm { group: path.clone(), member: None, key: k, api_url: u },
+            GroupCmd::Rm { group: "g".into(), member: Some(path), key, api_url: url },
+        ] {
+            let err = cmd_group(&action).unwrap_err().to_string();
+            assert!(err.contains("nothing was sent"), "{err}");
+        }
     }
 
     #[test]

@@ -1543,6 +1543,10 @@ async fn create_key(
 ) -> Result<(StatusCode, Json<CreatedKey>), (StatusCode, String)> {
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
 
+    // Typed by the user and shown only to them, but a path has no place here
+    // either (#349).
+    let label = req.label.as_deref().map(clean_name);
+
     // Full secret is returned ONCE; only its hash + display prefix are stored.
     let key = format!("tm_{}", uuid::Uuid::new_v4().simple());
     let id: uuid::Uuid = sqlx::query_scalar(
@@ -1552,19 +1556,12 @@ async fn create_key(
     .bind(hash_key(&key))
     .bind(key_prefix(&key))
     .bind(user_id)
-    .bind(&req.label)
+    .bind(&label)
     .fetch_one(&st.db)
     .await
     .map_err(internal)?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(CreatedKey {
-            id,
-            key,
-            label: req.label,
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(CreatedKey { id, key, label })))
 }
 
 async fn revoke_key(
@@ -2779,7 +2776,7 @@ fn is_repo_rootish(name: &str) -> bool {
 /// "unknown" too: its name is the username.
 fn clean_repo(raw: &str) -> String {
     let name = repo_from_path(raw);
-    if is_home(raw) || is_repo_rootish(&name) {
+    if is_home(raw) || is_repo_rootish(&name) || hides_username(&name) {
         "unknown".to_string()
     } else {
         name
@@ -2790,19 +2787,46 @@ fn has_separator(s: &str) -> bool {
     s.contains(['/', '\\'])
 }
 
-/// `…/Users/<name>` or `…/home/<name>`.
+/// `Users/<name>` or `home/<name>` at a filesystem root. A folder called `home`
+/// deeper down is an ordinary parent. Same rule as in the CLI.
 fn is_home(path: &str) -> bool {
-    let mut segments = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
-    segments.next();
-    segments
-        .next()
-        .is_some_and(|p| p.eq_ignore_ascii_case("users") || p.eq_ignore_ascii_case("home"))
+    let segments: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let [root @ .., parent, _name] = segments.as_slice() else {
+        return false;
+    };
+    // "C:", "file:", the "c" of "/mnt/c" and "/c", and the known mount points.
+    let is_root = |s: &&str| {
+        s.ends_with(':')
+            || s.len() == 1
+            || [
+                "mnt", "cygdrive", "var", "usr", "export", "System", "Volumes", "Data",
+            ]
+            .contains(s)
+    };
+    let absolute = path.starts_with(['/', '\\']) || segments[0].ends_with(':');
+    let wsl = root.len() == 2 && root[0].to_ascii_lowercase().starts_with("wsl");
+    absolute
+        && (parent.eq_ignore_ascii_case("users") || parent.eq_ignore_ascii_case("home"))
+        && (wsl || root.iter().all(is_root))
+}
+
+/// `~name`, or a whole path folded into one name the way Claude Code names its
+/// project folders (`-Users-name-repo`, `C--Users-name-repo`).
+fn hides_username(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let n = n
+        .split_once("--")
+        .filter(|(d, _)| d.len() == 1)
+        .map_or(n.as_str(), |(_, r)| r);
+    n.starts_with('~')
+        || ["-users-", "-home-"].iter().any(|p| n.starts_with(p))
+        || (n.len() < name.len() && (n.starts_with("users-") || n.starts_with("home-")))
 }
 
 /// `clean_repo` for fields that are not a repo (model, source, hook and MCP
 /// names): a value without a separator stays exactly as it was sent.
 fn clean_name(raw: &str) -> String {
-    if has_separator(raw) {
+    if has_separator(raw) || hides_username(raw) {
         clean_repo(raw)
     } else {
         raw.to_string()
@@ -3075,6 +3099,8 @@ mod tests {
         // A home directory would store the username.
         assert_eq!(clean_repo("/Users/moth"), "unknown");
         assert_eq!(clean_repo("C:\\Users\\moth\\"), "unknown");
+        assert_eq!(clean_repo("/srv/code/home/app"), "app");
+        assert_eq!(clean_repo("home-assistant"), "home-assistant");
         // Drive/fs roots and path-like junk are coerced to "unknown".
         assert_eq!(clean_repo("D:\\"), "unknown");
         assert_eq!(clean_repo("C:"), "unknown");

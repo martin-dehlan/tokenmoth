@@ -1616,7 +1616,7 @@ async fn ingest_stores_a_well_formed_cli_version_and_nulls_the_rest() {
 
 #[tokio::test]
 async fn ingest_stores_no_absolute_path_in_any_column() {
-    let Some((db, app, key, _)) = crud_fixture().await else {
+    let Some((db, app, key, jwt)) = crud_fixture().await else {
         return;
     };
     for (path, name) in [
@@ -1626,6 +1626,10 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
         ("~/secret-client/app", "app"),
         ("file:///Users/moth/secret-client/app", "app"),
         ("/Users/moth", "unknown"),
+        ("/Users//moth", "unknown"),
+        ("/x/~moth", "unknown"),
+        ("/x/-Users-moth-secret-client-app", "unknown"),
+        ("C:\\x\\C--Users-moth-secret-client-app", "unknown"),
     ] {
         let sid = uuid::Uuid::new_v4().to_string();
         let mut body = serde_json::json!({
@@ -1684,7 +1688,17 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
         let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), Some(body)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{path}");
 
-        // The only other endpoint that takes repo names.
+        // The other endpoints that store a text the client sends.
+        let label = Some(serde_json::json!({ "label": path }));
+        let (s, created) = call(&app, "POST", "/v1/keys", Some(&jwt), label).await;
+        assert_eq!(s, StatusCode::CREATED);
+        assert_eq!(created["label"], name);
+        let label: Option<String> =
+            sqlx::query_scalar("select label from api_keys order by created_at desc limit 1")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(label.as_deref(), Some(name));
         for group in [
             serde_json::json!({ "group": path, "repos": ["tokenmoth"] }),
             serde_json::json!({ "group": "g", "repos": [path] }),
