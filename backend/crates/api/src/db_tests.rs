@@ -1856,3 +1856,211 @@ async fn delete_me_without_supabase_auth_calls_no_admin_api() {
     assert_eq!(n, 0);
     db.drop_db().await;
 }
+
+// ---- #344: correct totals ---------------------------------------------------
+
+/// `crud_fixture` without its sessions.
+async fn empty_account() -> Option<(TestDb, Router, String, String)> {
+    let fixture = crud_fixture().await?;
+    sqlx::query("delete from token_logs")
+        .execute(&fixture.0.pool)
+        .await
+        .unwrap();
+    Some(fixture)
+}
+
+/// What the CLI sends for a made-up session with two subagents (the numbers of
+/// `crates/cli/fixtures`, times 100).
+fn corrected_body(session: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session, "project_path": "demo-app", "repo": "demo-app",
+        "model": "claude-opus-5-5",
+        "input_tokens": 11_700, "cache_read_input_tokens": 13_000_000,
+        "cache_creation_input_tokens": 2_600_000, "output_tokens": 105_000,
+        "model_usage": {
+            "claude-opus-5-5": [1_500, 2_000_000, 2_100_000, 70_000],
+            "claude-sonnet-5-5": [10_000, 0, 500_000, 30_000],
+            "claude-haiku-5-5": [200, 11_000_000, 0, 5_000],
+        },
+        "counting_version": 2,
+        "usage_buckets": [
+            { "model": "claude-opus-5-5", "subagent": false, "fast": false, "over_100k": false,
+              "input": 1_500, "cache_read": 2_000_000, "cache_write_5m": 100_000,
+              "cache_write_1h": 2_000_000, "output": 70_000 },
+            { "model": "claude-sonnet-5-5", "subagent": true, "fast": false, "over_100k": false,
+              "input": 10_000, "cache_read": 0, "cache_write_5m": 500_000,
+              "cache_write_1h": 0, "output": 30_000 },
+            { "model": "claude-haiku-5-5", "subagent": true, "fast": false, "over_100k": true,
+              "input": 200, "cache_read": 11_000_000, "cache_write_5m": 0,
+              "cache_write_1h": 0, "output": 5_000 },
+        ],
+    })
+}
+
+/// The same session as CLI 0.1.9 reports it: lines repeated, no subagents.
+fn old_body(session: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_id": session, "project_path": "demo-app", "repo": "demo-app",
+        "model": "claude-opus-5-5",
+        "input_tokens": 1_000_000, "cache_read_input_tokens": 4_000_000,
+        "cache_creation_input_tokens": 1_000_000, "output_tokens": 100_000,
+        "model_usage": { "claude-opus-5-5": [1_000_000, 4_000_000, 1_000_000, 100_000] },
+    })
+}
+
+#[tokio::test]
+async fn migration_0019_marks_existing_rows_as_old_counting() {
+    let Some(db) = empty_db().await else {
+        return;
+    };
+    migrate_up_to(&db.pool, 17).await;
+    let user = insert_user(&db.pool, "old@test.local").await;
+    insert_session(&db.pool, user, "demo-app", 5).await;
+    MIGRATOR.run(&db.pool).await.unwrap();
+    let (version, buckets): (i16, serde_json::Value) =
+        sqlx::query_as("select counting_version, usage_buckets from token_logs")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!((version, buckets), (1, serde_json::json!([])));
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn costs_follow_model_version_and_agree_in_every_view() {
+    let Some((db, app, key, jwt)) = empty_account().await else {
+        return;
+    };
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/telemetry",
+        Some(&key),
+        Some(corrected_body("s1")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+
+    let (_, d) = call(&app, "GET", "/v1/dashboard?since=24h", Some(&jwt), None).await;
+    assert_eq!(d["api_cost_usd"], 20.44);
+    assert_eq!(d["subagent_cost_usd"], 2.13);
+    assert_eq!(d["subagent_tokens"], 545_200);
+    assert_eq!(d["old_estimate_sessions"], 0);
+    assert_eq!(d["prices_as_of"], pricing::PRICES_AS_OF);
+    assert_eq!(d["repos"][0]["estimated_cost_usd"], 20.44);
+    assert_eq!(d["repos"][0]["subagent_tokens"], 545_200);
+    assert_eq!(d["series"][0]["estimated_cost_usd"], 20.44);
+    assert_eq!(d["models"][0]["model"], "claude-opus-5-5");
+    assert_eq!(d["models"][0]["estimated_cost_usd"], 18.31);
+    assert_eq!(d["models"][0]["price_listed"], true);
+
+    let (_, v) = call(&app, "GET", "/v1/repos?since=24h", Some(&jwt), None).await;
+    assert_eq!(v["repos"][0]["estimated_cost_usd"], 20.44);
+    for uri in [
+        "/v1/repos/demo-app/series?since=24h",
+        "/v1/series?since=24h",
+    ] {
+        let (_, v) = call(&app, "GET", uri, Some(&jwt), None).await;
+        assert_eq!(v["points"][0]["estimated_cost_usd"], 20.44, "{uri}");
+    }
+    let (_, v) = call(&app, "GET", "/v1/models?since=24h", Some(&jwt), None).await;
+    assert_eq!(v[0]["estimated_cost_usd"], 18.31);
+    let (_, v) = call(&app, "GET", "/v1/budget", Some(&jwt), None).await;
+    assert_eq!(v["spend_usd"], 20.44);
+
+    for uri in ["/v1/sessions?since=24h", "/v1/session/s1"] {
+        let (_, v) = call(&app, "GET", uri, Some(&jwt), None).await;
+        let row = if v.is_array() { &v[0] } else { &v };
+        assert_eq!(row["subagent_tokens"], 545_200, "{uri}");
+        assert_eq!(row["old_estimate"], false, "{uri}");
+    }
+    let (_, v) = call(&app, "GET", "/v1/session/s1", Some(&jwt), None).await;
+    assert_eq!(
+        v["subagent_usage"],
+        serde_json::json!([10_200, 11_000_000, 500_000, 35_000])
+    );
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn importing_again_replaces_an_old_estimate_and_never_adds() {
+    let Some((db, app, key, jwt)) = empty_account().await else {
+        return;
+    };
+    let dashboard = || call(&app, "GET", "/v1/dashboard?since=24h", Some(&jwt), None);
+
+    // An older CLI still works; its session is marked.
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/v1/telemetry",
+        Some(&key),
+        Some(old_body("s1")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (_, d) = dashboard().await;
+    assert_eq!(d["old_estimate_sessions"], 1);
+    assert_eq!(d["subagent_tokens"], 0);
+    // 1M in, 4M cache read, 1M cache write, 100k out at Opus 5.5 prices.
+    assert_eq!(d["api_cost_usd"], 11.8);
+    let (_, v) = call(&app, "GET", "/v1/session/s1", Some(&jwt), None).await;
+    assert_eq!(v["old_estimate"], true);
+
+    // Importing the corrected session twice, then an old CLI reporting it once
+    // more, all leave exactly the corrected numbers.
+    for body in [corrected_body("s1"), corrected_body("s1"), old_body("s1")] {
+        let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), Some(body)).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        let (_, d) = dashboard().await;
+        assert_eq!(d["old_estimate_sessions"], 0);
+        assert_eq!(d["api_cost_usd"], 20.44);
+        assert_eq!(d["trends"]["current_tokens"], 2_716_700);
+        assert_eq!(d["repos"][0]["sessions"], 1);
+    }
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn rows_without_a_model_split_and_desktop_rows_are_priced_too() {
+    let Some((db, app, key, jwt)) = empty_account().await else {
+        return;
+    };
+    let body = serde_json::json!({
+        "session_id": "d1", "project_path": "desktop", "repo": "desktop",
+        "model": "claude-sonnet-9", "input_tokens": 1_000_000, "source": "desktop_mcp",
+    });
+    let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), Some(body)).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (_, d) = call(&app, "GET", "/v1/dashboard?since=24h", Some(&jwt), None).await;
+    assert_eq!(
+        d["api_cost_usd"], 2.0,
+        "unknown Sonnet: newest listed Sonnet"
+    );
+    assert_eq!(d["models"][0]["price_listed"], false);
+    assert_eq!(
+        d["old_estimate_sessions"], 0,
+        "a desktop session cannot be imported again"
+    );
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn buckets_that_contradict_the_totals_are_rejected() {
+    let Some((db, app, key, _)) = empty_account().await else {
+        return;
+    };
+    let mut wrong_sum = corrected_body("s1");
+    wrong_sum["output_tokens"] = 1.into();
+    let mut missing = corrected_body("s1");
+    missing["usage_buckets"] = serde_json::json!([]);
+    let mut negative = corrected_body("s1");
+    negative["usage_buckets"][0]["input"] = (-1).into();
+    let mut version = corrected_body("s1");
+    version["counting_version"] = 0.into();
+    for body in [wrong_sum, missing, negative, version] {
+        let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), Some(body)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+    db.drop_db().await;
+}
