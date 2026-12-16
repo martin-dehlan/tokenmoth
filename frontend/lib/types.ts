@@ -1,8 +1,8 @@
 // Shapes the dashboard renders. Types only, so server reads (lib/data.ts) and
 // client components share them without pulling server code into the browser.
 
-import type { RepoGroup } from "./repoGroups";
-export type { RepoGroup };
+import type { GroupSuggestion, RepoGroup } from "./repoGroups";
+export type { GroupSuggestion, RepoGroup };
 
 export type RepoUsage = {
   repo: string;

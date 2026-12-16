@@ -47,10 +47,13 @@ test("X1 · deleting the account in settings also removes its sign-in user", asy
     s.cookies.map(({ name, value }) => ({ name, value, url: BASE_URL, httpOnly: false, sameSite: "Lax" as const })),
   );
   await page.goto("/settings");
+  await page.evaluate(() => localStorage.setItem("tm_dismissed_merges", '["a/A"]'));
   await page.getByPlaceholder("DELETE").fill("DELETE");
   await page.getByRole("button", { name: "Delete account permanently" }).click();
   await expect(page).toHaveURL(`${BASE_URL}/`);
   await shot(page, "X1-after-delete.png");
+  // Dismissed merge suggestions hold repo names, so they go too.
+  expect(await page.evaluate(() => localStorage.getItem("tm_dismissed_merges"))).toBeNull();
 
   // The Auth user is gone, and with it the session behind the old token.
   const { data: gone, error } = await admin().auth.admin.getUserById(authId!);

@@ -398,6 +398,14 @@ fn router(state: AppState) -> Router {
             "/v1/repo-groups/:group",
             axum::routing::delete(delete_repo_group),
         )
+        // The static path wins over `:group`, so it also answers DELETE for a
+        // group that is literally named "suggestions".
+        .route(
+            "/v1/repo-groups/suggestions",
+            get(suggest_repo_groups).delete(|st, headers, q| {
+                delete_repo_group(st, headers, Path("suggestions".to_string()), q)
+            }),
+        )
         .route("/v1/series", get(account_series))
         .route("/v1/dashboard", get(dashboard))
         .route("/v1/sessions", get(list_sessions))
@@ -1208,6 +1216,123 @@ async fn delete_repo_group(
         return Err((StatusCode::NOT_FOUND, "no such group".to_string()));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- GET /v1/repo-groups/suggestions : likely groups (#230) -----------------
+// Read-only. Accepting a suggestion is a normal POST /v1/repo-groups with its
+// `proposed_group` and `members`; nothing here writes.
+
+#[derive(sqlx::FromRow)]
+struct RepoCountRow {
+    repo: String,
+    sessions: i64,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+struct GroupSuggestion {
+    /// The most used spelling, or the name of the existing group to extend.
+    proposed_group: String,
+    /// Ungrouped raw repos. Holds `proposed_group` itself unless that is an
+    /// existing group.
+    members: Vec<String>,
+    reason: &'static str,
+}
+
+const REASON_SAME_NAME: &str = "same name apart from upper/lower case and separators";
+
+/// Comparison key: lowercase, without `-`, `_`, `.` and spaces. A separator
+/// between two digits stays (as `-`), so `app-1-2` and `app-12` differ.
+fn repo_name_key(name: &str) -> String {
+    let mut key = String::new();
+    let mut separated = false;
+    for c in name.chars() {
+        if matches!(c, '-' | '_' | '.') || c.is_whitespace() {
+            separated = true;
+            continue;
+        }
+        if separated && c.is_numeric() && key.ends_with(char::is_numeric) {
+            key.push('-');
+        }
+        separated = false;
+        key.extend(c.to_lowercase());
+    }
+    key
+}
+
+/// Cluster ungrouped repos whose names share a key. `unknown` and grouped repos
+/// (members, or a repo named like a group) are never suggested. A cluster that
+/// matches one existing group extends it; one that matches several is dropped,
+/// because the right target is not clear.
+fn suggest_groups(repos: Vec<RepoCountRow>, aliases: &[AliasRow]) -> Vec<GroupSuggestion> {
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+    let mut grouped: HashSet<&str> = HashSet::new();
+    let mut groups_by_key: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for a in aliases {
+        for name in [&a.repo, &a.group_name] {
+            grouped.insert(name);
+            groups_by_key
+                .entry(repo_name_key(name))
+                .or_default()
+                .insert(&a.group_name);
+        }
+    }
+
+    let mut clusters: BTreeMap<String, Vec<RepoCountRow>> = BTreeMap::new();
+    for r in repos {
+        let key = repo_name_key(&r.repo);
+        // Any member may become the group name, so it has to pass as one.
+        if key.is_empty()
+            || key == "unknown"
+            || grouped.contains(r.repo.as_str())
+            || r.repo.trim() != r.repo
+            || check_group_name(&r.repo, "repo name").is_err()
+        {
+            continue;
+        }
+        clusters.entry(key).or_default().push(r);
+    }
+
+    let mut out = Vec::new();
+    for (key, mut cluster) in clusters {
+        cluster.sort_by(|a, b| b.sessions.cmp(&a.sessions).then(a.repo.cmp(&b.repo)));
+        let proposed_group = match groups_by_key.get(&key) {
+            Some(g) if g.len() > 1 => continue,
+            Some(g) => g.iter().next().unwrap_or(&"").to_string(),
+            None if cluster.len() < 2 => continue,
+            None => cluster[0].repo.clone(),
+        };
+        cluster.truncate(MAX_GROUP_REPOS);
+        out.push(GroupSuggestion {
+            proposed_group,
+            members: cluster.into_iter().map(|r| r.repo).collect(),
+            reason: REASON_SAME_NAME,
+        });
+    }
+    out
+}
+
+/// `GET /v1/repo-groups/suggestions` — over the caller's whole history, so a
+/// suggestion does not come and go with the dashboard's time window.
+async fn suggest_repo_groups(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<GroupSuggestion>>, (StatusCode, String)> {
+    let user_id = auth_any(&st, &headers).await?;
+    let repos: Vec<RepoCountRow> = sqlx::query_as(
+        "select repo, count(*)::bigint as sessions from token_logs where user_id = $1 group by repo",
+    )
+    .bind(user_id)
+    .fetch_all(&st.db)
+    .await
+    .map_err(internal)?;
+    let aliases: Vec<AliasRow> =
+        sqlx::query_as("select repo, group_name from repo_aliases where user_id = $1")
+            .bind(user_id)
+            .fetch_all(&st.db)
+            .await
+            .map_err(internal)?;
+    Ok(Json(suggest_groups(repos, &aliases)))
 }
 
 // ---- GET /v1/series : account-wide daily series (all repos) ----------------
@@ -2621,6 +2746,94 @@ mod db_tests;
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn suggest(repos: &[(&str, i64)], aliases: &[(&str, &str)]) -> Vec<(String, Vec<String>)> {
+        let repos = repos
+            .iter()
+            .map(|(r, n)| RepoCountRow {
+                repo: r.to_string(),
+                sessions: *n,
+            })
+            .collect();
+        let aliases: Vec<AliasRow> = aliases
+            .iter()
+            .map(|(r, g)| AliasRow {
+                repo: r.to_string(),
+                group_name: g.to_string(),
+            })
+            .collect();
+        suggest_groups(repos, &aliases)
+            .into_iter()
+            .map(|s| (s.proposed_group, s.members))
+            .collect()
+    }
+
+    fn pair(group: &str, members: &[&str]) -> (String, Vec<String>) {
+        (
+            group.to_string(),
+            members.iter().map(|m| m.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn repo_name_key_ignores_case_and_separators_only() {
+        for n in [
+            "tokenmoth",
+            "token-moth",
+            "Token_Moth",
+            "token.moth",
+            "TOKEN moth",
+        ] {
+            assert_eq!(repo_name_key(n), "tokenmoth", "{n}");
+        }
+        assert_ne!(repo_name_key("app-1-2"), repo_name_key("app-12"));
+        assert_eq!(repo_name_key("app-2"), repo_name_key("app2"));
+        assert_ne!(repo_name_key("api"), repo_name_key("app"));
+        assert_eq!(repo_name_key("-_."), "");
+    }
+
+    #[test]
+    fn suggestions_name_the_group_after_the_most_used_spelling() {
+        assert_eq!(
+            suggest(
+                &[
+                    ("TokenMoth", 1),
+                    ("token-moth", 2),
+                    ("tokenmoth", 9),
+                    ("api", 5),
+                    ("app", 5)
+                ],
+                &[]
+            ),
+            [pair("tokenmoth", &["tokenmoth", "token-moth", "TokenMoth"])]
+        );
+    }
+
+    #[test]
+    fn suggestions_skip_unknown_grouped_and_unusable_names() {
+        assert!(suggest(&[("unknown", 3), ("Unknown", 1)], &[]).is_empty());
+        assert!(suggest(&[("-", 3), ("_", 1)], &[]).is_empty());
+        assert!(suggest(&[("a b", 3), ("a/b", 1), ("ab ", 1)], &[]).is_empty());
+        // Both spellings are covered: one is the group's name, one its member.
+        let group = [("token-moth", "tokenmoth")];
+        assert!(suggest(&[("tokenmoth", 3), ("token-moth", 1)], &group).is_empty());
+    }
+
+    #[test]
+    fn suggestions_extend_the_one_matching_group() {
+        let repos = [("tokenmoth", 3), ("token-moth", 1), ("TokenMoth", 1)];
+        assert_eq!(
+            suggest(&repos, &[("token-moth", "tokenmoth")]),
+            [pair("tokenmoth", &["TokenMoth"])]
+        );
+        // Matched through a member, the group keeps its own name.
+        assert_eq!(
+            suggest(&repos, &[("token-moth", "moth"), ("tokenmoth", "moth")]),
+            [pair("moth", &["TokenMoth"])]
+        );
+        // Two groups hold the name: no clear target, no suggestion.
+        assert!(suggest(&repos, &[("token-moth", "a"), ("tokenmoth", "b")]).is_empty());
+    }
 
     #[test]
     fn session_check_follows_supabase_auth_config() {

@@ -8,6 +8,7 @@ import { env } from "./env";
 import { readFailure } from "./fetchError";
 import type {
   DashboardData,
+  GroupSuggestion,
   ModelUsage,
   RepoGroup,
   RepoUsage,
@@ -97,7 +98,26 @@ export async function fetchRepoGroups(accessToken: string): Promise<RepoGroup[]>
   }
 }
 
-
+// Likely groups for the "suggested merges" card (#230). Optional on the page:
+// a failed read is logged and shows no card.
+export async function fetchGroupSuggestions(accessToken: string): Promise<GroupSuggestion[]> {
+  if (!accessToken) return [];
+  try {
+    const res = await fetch(`${API_URL}/v1/repo-groups/suggestions`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      readFailure("group suggestions", { status: res.status });
+      return [];
+    }
+    const d = (await res.json()) as { proposed_group: string; members: string[]; reason: string }[];
+    return d.map((s) => ({ group: s.proposed_group, members: s.members, reason: s.reason }));
+  } catch (e) {
+    readFailure("group suggestions", { thrown: e });
+    return [];
+  }
+}
 
 // ---- per-user monthly budget + month-to-date spend (#30) -------------------
 

@@ -15,7 +15,16 @@ type Sort = "tokens" | "sessions" | "recent";
 
 const COLLAPSED = 5;
 
-export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; groups?: RepoGroup[] }) {
+export default function RepoList({
+  repos,
+  groups = [],
+  suggestions,
+}: {
+  repos: RepoUsage[];
+  groups?: RepoGroup[];
+  /** The "suggested merges" card, hidden while picking repos by hand. */
+  suggestions?: React.ReactNode;
+}) {
   const router = useRouter();
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("tokens");
@@ -207,6 +216,8 @@ export default function RepoList({ repos, groups = [] }: { repos: RepoUsage[]; g
           )}
         </>
       )}
+      {/* Below the list: the card loads late and must not push rows away under the pointer. */}
+      {!selecting && suggestions}
     </>
   );
 }

@@ -3,6 +3,46 @@
 
 export type RepoGroup = { group: string; members: string[] };
 
+/** A likely group the API proposes (#230). Never applied without a click. */
+export type GroupSuggestion = { group: string; members: string[]; reason: string };
+
+/** The repos a suggestion folds in, without the one the group is named after. */
+export function foldedRepos(s: GroupSuggestion): string[] {
+  return s.members.filter((m) => m !== s.group);
+}
+
+/**
+ * Identity of a suggestion for "dismiss": the set of names it covers, so a
+ * dismissed suggestion comes back when another spelling turns up, but not when
+ * the most used spelling (which names the group) changes. Names hold no slash
+ * (the API refuses them), so it is a safe separator.
+ */
+export function suggestionId(s: GroupSuggestion): string {
+  return [...new Set([s.group, ...s.members])].sort().join("/");
+}
+
+/** localStorage key of the dismissed ids; cleared when the account is deleted. */
+export const DISMISSED_KEY = "tm_dismissed_merges";
+const MAX_DISMISSED = 200;
+
+/**
+ * Adds an id, dropping the oldest past the cap. Ids that are not suggested now
+ * stay: they may belong to another account used in this browser.
+ */
+export function addDismissed(ids: string[], id: string): string[] {
+  return [...ids.filter((d) => d !== id), id].slice(-MAX_DISMISSED);
+}
+
+/** Dismissed ids from localStorage. Anything unreadable counts as none. */
+export function parseDismissed(raw: string | null): string[] {
+  try {
+    const v: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The API's cap on repos per merge request. */
 export const MAX_MERGE_REPOS = 100;
 

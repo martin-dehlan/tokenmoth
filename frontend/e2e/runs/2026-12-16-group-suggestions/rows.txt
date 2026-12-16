@@ -1,0 +1,31 @@
+PASS  X1 · deleting the account in settings also removes its sign-in user
+    X1-X1-after-delete.jpg
+PASS  A1 · the API refuses a token whose session was revoked
+PASS  E1 · provider refusal: the callback redirects with a fixed code
+PASS  E2 · code exchange fails: the callback redirects with a fixed code
+PASS  E3 · code exchange fails on a deep link: the callback redirects with a fixed code
+PASS  S1 · one sign-in from the landing page's sign-in link lands on the dashboard
+PASS  S2 · one sign-in from the landing page's get-key button lands on onboarding
+PASS  S3 · of two sign-ins started in one browser, the first one still finishes
+PASS  S4 · a sign-in without a flow id (JS from before #299) still finishes
+PASS  S5 · a crafted next= after sign-in stays on this site
+PASS  S6 · a signed-out deep link returns to that page after sign-in
+PASS  V1 · a session revoked on the server is treated as signed out
+PASS  D1 · phone chart: the peak callout does not cover the line label
+PASS  D2 · a repo with one session says 1 session
+PASS  D3 · a repo page without sessions shows active days 0
+PASS  G1 · merge two repos into one row
+PASS  G2 · unmerge all brings both rows back
+PASS  G3 · merge with an expired session says so and changes nothing
+PASS  G4 · phone width has no horizontal scroll
+PASS  G7 · a session that just ended renders without a hydration error
+PASS  G5 · another account never sees or changes A's groups
+PASS  G6 · gated pages and routes send a signed-out visitor to sign-in
+PASS  U1 · a suggestion changes nothing until it is accepted
+    U1-1-card.jpg
+    U1-2-merged.jpg
+PASS  U2 · a dismissed suggestion stays away after a reload
+PASS  U3 · an expired session says so and changes nothing
+PASS  U4 · phone width and dark theme
+    U4-1-phone-dark.jpg
+RUN   passed
