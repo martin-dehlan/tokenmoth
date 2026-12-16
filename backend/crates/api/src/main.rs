@@ -534,11 +534,19 @@ fn key_prefix(key: &str) -> String {
     key.chars().take(11).collect()
 }
 
+/// Tells the CLI which counting version this API stores (#344): a backfill saves
+/// its cutoff only when the API kept the rows as corrected ones.
+type Accepted = (StatusCode, [(&'static str, &'static str); 1]);
+const ACCEPTED: Accepted = (
+    StatusCode::ACCEPTED,
+    [("x-tokenmoth-counting-version", "2")],
+);
+
 async fn ingest(
     State(st): State<AppState>,
     headers: HeaderMap,
     Json(t): Json<Telemetry>,
-) -> Result<StatusCode, (StatusCode, String)> {
+) -> Result<Accepted, (StatusCode, String)> {
     // Rate-limit before the DB hit (also throttles unauthenticated floods).
     let key = bearer(&headers).unwrap_or_default();
     let bucket = if key.is_empty() { "anon" } else { key.as_str() };
@@ -687,7 +695,7 @@ async fn ingest(
             counting_version = t.counting_version,
             "ingest skipped: session_id owned by another user, or stored with a newer counting version"
         );
-        return Ok(StatusCode::ACCEPTED);
+        return Ok(ACCEPTED);
     }
 
     // Product analytics: ingestion milestone (#26). Fire-and-forget, env-gated.
@@ -697,7 +705,7 @@ async fn ingest(
         session_tracked_props(&t),
     );
 
-    Ok(StatusCode::ACCEPTED)
+    Ok(ACCEPTED)
 }
 
 /// What `session_tracked` sends to PostHog. No repo name: it never goes to

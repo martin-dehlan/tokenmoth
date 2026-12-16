@@ -828,8 +828,8 @@ fn cmd_report_dry_run() -> anyhow::Result<()> {
         return Ok(());
     };
     let resolver = PluginResolver::load();
-    let session_id = file_session_id(&path);
-    let Some(p) = parse_session(&session_id, &path, &resolver) else {
+    let session_id = transcript_session_id(&path);
+    let Some(p) = parse_session(&session_id, &live_transcripts(&session_id, &path), &resolver) else {
         anyhow::bail!("could not parse {}", path.display());
     };
     let repo = resolve_repo(None, &p.cwd_counts, &p.touched_dir_counts);
@@ -890,9 +890,11 @@ fn process_report(key: &str, api_url: &str, buf: &str) -> anyhow::Result<()> {
     // Streamed line-by-line — transcripts reach hundreds of MB and the Stop hook
     // fires every turn, so the file is never slurped into memory (audit fix).
     let resolver = PluginResolver::load();
-    let p = transcript_path
-        .and_then(|tp| parse_session(&session_id, Path::new(tp), &resolver))
-        .unwrap_or_default();
+    // Nothing readable of this session → no report: zeros would replace a good row.
+    let files = transcript_path.map(|tp| live_transcripts(&session_id, Path::new(tp)));
+    let Some(p) = files.and_then(|f| parse_session(&session_id, &f, &resolver)) else {
+        return Ok(());
+    };
 
     // Prefer the real git repo the session worked in over the launch cwd (#109).
     let repo = resolve_repo(Some(&cwd), &p.cwd_counts, &p.touched_dir_counts);
@@ -1213,11 +1215,14 @@ fn cmd_backfill(
         .timeout(Duration::from_secs(15))
         .build()?;
     let (mut sent, mut failed) = (0u32, 0u32);
+    let mut api_is_current = true;
     for (i, s) in sessions.iter().enumerate() {
-        if post_with_retry(&client, api_url, &key, &s.body) {
-            sent += 1;
-        } else {
-            failed += 1;
+        match post_with_retry(&client, api_url, &key, &s.body) {
+            Some(counting) => {
+                sent += 1;
+                api_is_current &= counting >= COUNTING_VERSION;
+            }
+            None => failed += 1,
         }
         // Gentle pace to stay under the API's per-minute rate limit (retries on
         // 429 add their own backoff on top).
@@ -1235,14 +1240,25 @@ fn cmd_backfill(
         std::process::exit(1);
     }
     // Only advance the cutoff on a fully clean run — a partial failure must stay
-    // re-sendable on the next pass. A filtered run left sessions out, so the next
-    // plain run must still look at them.
-    if let Some(ts) = batch_max.filter(|_| repo_filter.is_none() && since.is_none()) {
+    // re-sendable on the next pass.
+    if !api_is_current {
+        println!(
+            "note: {api_url} runs an older version and stored these as old estimates. \
+             Run `tokenmoth backfill` again once it is updated."
+        );
+    }
+    if let Some(ts) = batch_max.filter(|_| saves_cutoff(repo_filter, since, api_is_current)) {
         if let Err(e) = write_cutoff(api_url, &ts) {
             eprintln!("note: couldn't save backfill cutoff: {e}");
         }
     }
     Ok(())
+}
+
+/// A filtered run left sessions out, and an API that does not know this counting
+/// version stored old estimates: the next plain run must look at them again.
+fn saves_cutoff(repo_filter: Option<&str>, since: Option<&str>, api_is_current: bool) -> bool {
+    repo_filter.is_none() && since.is_none() && api_is_current
 }
 
 /// Parse every transcript into one entry per session, after the filters. Returns
@@ -1254,15 +1270,17 @@ fn sessions_to_send(
     repo_filter: Option<&str>,
     since: Option<&str>,
 ) -> (Vec<Backfilled>, u32) {
-    // The same session in two project folders: keep the richer copy.
-    let mut best: HashMap<String, Backfilled> = HashMap::new();
-    let mut skipped = 0u32;
+    // One session can span several files (a copy in a second project folder, a
+    // continuation after compaction): they are counted together, each id once.
+    let mut files: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for path in transcripts {
-        let session_id = file_session_id(path);
-        // No line of the session the file is named after → not a transcript.
-        let Some(p) = parse_session(&session_id, path, resolver).filter(|p| p.session_id.is_some())
-        else {
-            skipped += 1;
+        files.entry(transcript_session_id(path)).or_default().push(path.clone());
+    }
+    let mut sessions = Vec::new();
+    let mut skipped = 0u32;
+    for (session_id, paths) in files {
+        let Some(p) = parse_session(&session_id, &paths, resolver) else {
+            skipped += paths.len() as u32;
             continue;
         };
         let repo = resolve_repo(None, &p.cwd_counts, &p.touched_dir_counts);
@@ -1276,15 +1294,10 @@ fn sessions_to_send(
             continue;
         }
         let mcp = mcp_servers(None, &p.cwd_counts);
-        let score = p.input + p.output + p.cread + p.ccreate + p.overhead;
         let body = telemetry_body(&session_id, &repo, &p, p.last_ts.as_deref(), &mcp);
-        let entry = Backfilled { repo, score, body, ended_at: p.last_ts.clone() };
-        match best.get(&session_id) {
-            Some(prev) if prev.score >= score => {}
-            _ => { best.insert(session_id, entry); }
-        }
+        sessions.push(Backfilled { repo, body, ended_at: p.last_ts.clone() });
     }
-    (best.into_values().collect(), skipped)
+    (sessions, skipped)
 }
 
 /// Cutoffs are kept per API and counting version: the first `backfill` after the
@@ -1339,7 +1352,15 @@ fn read_yes(input: &mut impl BufRead) -> bool {
 ///   * 2xx                  → success
 ///   * 429 / 5xx / network  → back off and retry (honors `Retry-After` on 429)
 ///   * other 4xx            → permanent, no retry (e.g. 401 bad key, 400 payload)
-fn post_with_retry(client: &reqwest::blocking::Client, api_url: &str, key: &str, body: &Value) -> bool {
+///
+/// None = failed. Some = the newest counting version the API knows; one from
+/// before #344 sends no such header and counts as 1.
+fn post_with_retry(
+    client: &reqwest::blocking::Client,
+    api_url: &str,
+    key: &str,
+    body: &Value,
+) -> Option<i64> {
     const MAX_ATTEMPTS: u32 = 5;
     let url = format!("{}/v1/telemetry", api_url.trim_end_matches('/'));
     for attempt in 0..MAX_ATTEMPTS {
@@ -1348,27 +1369,28 @@ fn post_with_retry(client: &reqwest::blocking::Client, api_url: &str, key: &str,
             Ok(res) => {
                 let status = res.status();
                 if status.is_success() {
-                    return true;
+                    let version = res.headers().get("x-tokenmoth-counting-version");
+                    return Some(version.and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(1));
                 }
                 // Permanent client errors (except 429) won't change on retry.
                 if status.is_client_error() && status.as_u16() != 429 {
-                    return false;
+                    return None;
                 }
                 if last {
-                    return false;
+                    return None;
                 }
                 let wait = retry_after(&res).unwrap_or_else(|| backoff(attempt));
                 std::thread::sleep(wait);
             }
             Err(_) => {
                 if last {
-                    return false;
+                    return None;
                 }
                 std::thread::sleep(backoff(attempt));
             }
         }
     }
-    false
+    None
 }
 
 /// Exponential backoff: 1s, 2s, 4s, 8s … capped at 30s.
@@ -1489,7 +1511,7 @@ fn mcp_tools_call(
         return mcp_tool_text(id, "error: session_id must be an id, not a path", true);
     }
     let body = desktop_telemetry_body(session_id, &args);
-    if post_with_retry(client, api_url, key, &body) {
+    if post_with_retry(client, api_url, key, &body).is_some() {
         mcp_tool_text(id, "session reported to TokenMoth", false)
     } else {
         mcp_tool_text(id, "failed to report session to TokenMoth (will not double-count on retry)", true)
@@ -1537,7 +1559,6 @@ fn mcp_tool_text(id: Option<Value>, text: &str, is_error: bool) -> Value {
 /// One deduped session ready to (re-)ingest.
 struct Backfilled {
     repo: String,
-    score: i64,
     body: Value,
     ended_at: Option<String>,
 }
@@ -1780,25 +1801,51 @@ fn is_session_file(path: &Path) -> bool {
     !is_agent_file(path) && !path.components().any(|c| c.as_os_str() == "subagents")
 }
 
-/// Claude Code names the main transcript after its session: the same id the hook
-/// payload carries, so `backfill` and the live report update one row.
-fn file_session_id(path: &Path) -> String {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string()
-}
-
-/// Parse a whole session: its main transcript plus every subagent transcript.
-/// Both the live report and `backfill` count through here, so they agree.
-/// None if the main transcript can't be opened.
-fn parse_session(session_id: &str, transcript: &Path, resolver: &PluginResolver) -> Option<Parsed> {
-    let mut sp = SessionParser::new(Some(session_id));
-    let f = std::fs::File::open(transcript).ok()?;
-    sp.read(BufReader::new(f), resolver, false);
-    for path in subagent_files(session_id, transcript) {
-        if let Ok(f) = std::fs::File::open(&path) {
-            sp.read(BufReader::new(f), resolver, true);
+/// The session a main transcript belongs to. Claude Code names the file after its
+/// session, the same id the hook payload carries, so `backfill` and the live
+/// report update one row. A resumed or forked session starts with lines copied
+/// from another one and is still its own; a file with no line of its own name
+/// continues the session its lines name.
+fn transcript_session_id(path: &Path) -> String {
+    let own = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let mut first = None;
+    if let Ok(f) = std::fs::File::open(path) {
+        for line in BufReader::new(f).lines().map_while(Result::ok) {
+            let v: Option<Value> = serde_json::from_str(&line).ok();
+            let Some(id) = v.as_ref().and_then(|v| v.get("sessionId")?.as_str()) else { continue };
+            if id == own {
+                return own.to_string();
+            }
+            first.get_or_insert_with(|| id.to_string());
         }
     }
-    Some(sp.finish())
+    first.unwrap_or_else(|| own.to_string())
+}
+
+/// The main files a live report reads: the hook's transcript and, when that one
+/// continues an earlier file, the file named after the session.
+fn live_transcripts(session_id: &str, transcript: &Path) -> Vec<PathBuf> {
+    let named = transcript.with_file_name(format!("{session_id}.jsonl"));
+    let mut files = vec![transcript.to_path_buf()];
+    if named != transcript && named.is_file() {
+        files.insert(0, named);
+    }
+    files
+}
+
+/// Parse a whole session: its main transcripts plus every subagent transcript.
+/// Both the live report and `backfill` count through here, so they agree.
+/// None when the files hold no line of this session.
+fn parse_session(session_id: &str, transcripts: &[PathBuf], resolver: &PluginResolver) -> Option<Parsed> {
+    let mut sp = SessionParser::new(Some(session_id));
+    let subagents = transcripts.iter().flat_map(|t| subagent_files(session_id, t));
+    let files = transcripts.iter().cloned().map(|p| (p, false)).chain(subagents.map(|p| (p, true)));
+    for (path, agent_file) in files {
+        if let Ok(f) = std::fs::File::open(&path) {
+            sp.read(BufReader::new(f), resolver, agent_file);
+        }
+    }
+    Some(sp.finish()).filter(|p| p.session_id.is_some())
 }
 
 fn is_agent_file(path: &Path) -> bool {
@@ -1910,8 +1957,12 @@ impl SessionParser {
         };
         let id = msg.get("id").or_else(|| v.get("requestId")).and_then(|x| x.as_str());
         if let Some(&i) = id.and_then(|id| self.by_id.get(id)) {
-            // Early lines of a streamed response can hold partial counts.
-            self.responses[i].tokens.zip(&tokens, i64::max);
+            // Early lines of a streamed response can hold partial counts, and one
+            // without the cache split would put 1-hour writes into both fields.
+            let seen = &mut self.responses[i].tokens;
+            let written = cache_total.max(seen.cache_write_5m + seen.cache_write_1h);
+            seen.zip(&tokens, i64::max);
+            seen.cache_write_5m = written - seen.cache_write_1h;
             return;
         }
         if let Some(id) = id {
@@ -3531,7 +3582,7 @@ mod tests {
     /// a subagent with a prompt over 100k tokens.
     fn parse_fixture() -> Parsed {
         let path = fixture_projects().join(format!("-home-dev-demo-app/{DEMO_SESSION}.jsonl"));
-        parse_session(DEMO_SESSION, &path, &PluginResolver::default()).unwrap()
+        parse_session(DEMO_SESSION, &[path], &PluginResolver::default()).unwrap()
     }
 
     #[test]
@@ -3583,7 +3634,7 @@ mod tests {
         std::fs::write(dir.join("s1.jsonl"), line("s1", "a", false) + "\n" + &line("s1", "b", true)).unwrap();
         std::fs::write(dir.join("agent-x.jsonl"), line("s1", "c", true)).unwrap();
         std::fs::write(dir.join("agent-y.jsonl"), line("s2", "d", true)).unwrap();
-        let p = parse_session("s1", &dir.join("s1.jsonl"), &PluginResolver::default()).unwrap();
+        let p = parse_session("s1", &[dir.join("s1.jsonl")], &PluginResolver::default()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(p.output, 3, "main + inline sidechain + own agent file, not s2's");
         assert_eq!(p.turns.len(), 1);
@@ -3619,5 +3670,58 @@ mod tests {
     fn a_cutoff_saved_by_an_older_counting_does_not_hide_history() {
         assert_ne!(cutoff_key("https://api.example"), "https://api.example");
         assert!(cutoff_key("https://api.example").ends_with("#v2"));
+    }
+
+    #[test]
+    fn the_cutoff_is_saved_only_when_nothing_was_left_out() {
+        assert!(saves_cutoff(None, None, true));
+        assert!(!saves_cutoff(Some("demo-app"), None, true));
+        assert!(!saves_cutoff(None, Some("2026-01-01"), true));
+        assert!(!saves_cutoff(None, None, false), "older API: rows are still old estimates");
+    }
+
+    #[test]
+    fn nothing_of_the_session_is_no_report_instead_of_zeros() {
+        let path = fixture_projects().join(format!("-home-dev-demo-app/{DEMO_SESSION}.jsonl"));
+        let resolver = PluginResolver::default();
+        assert!(parse_session("another-session", &[path.clone()], &resolver).is_none());
+        assert!(parse_session(DEMO_SESSION, &[path.with_file_name("gone.jsonl")], &resolver).is_none());
+    }
+
+    #[test]
+    fn a_continuation_file_counts_with_its_session() {
+        let dir = std::env::temp_dir().join(format!("tm_continued_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |id: &str| {
+            json!({"sessionId": "s1", "message": {"id": id, "model": "claude-opus-5-5",
+                   "usage": {"output_tokens": 1}}})
+            .to_string()
+        };
+        let (main, cont) = (dir.join("s1.jsonl"), dir.join("cont.jsonl"));
+        std::fs::write(&main, line("a") + "\n" + &line("b")).unwrap();
+        std::fs::write(&cont, line("b") + "\n" + &line("c")).unwrap();
+        let resolver = PluginResolver::default();
+        let send = |files: &[PathBuf]| sessions_to_send(files, &resolver, None, None);
+        let (both, skipped) = send(&[cont.clone(), main.clone()]);
+        let (alone, _) = send(&[cont.clone()]);
+        let live = parse_session("s1", &live_transcripts("s1", &cont), &resolver).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((both.len(), skipped), (1, 0));
+        assert_eq!(both[0].body["output_tokens"], json!(3), "a, b, c: b once");
+        assert_eq!(alone[0].body["session_id"], json!("s1"));
+        assert_eq!(live.output, 3);
+    }
+
+    #[test]
+    fn cache_writes_do_not_double_when_one_line_lacks_the_split() {
+        let line = |split: &str| {
+            format!(r#"{{"message":{{"id":"m","model":"claude-opus-5-5","usage":{{"cache_creation_input_tokens":2000{split}}}}}}}"#)
+        };
+        let split = line(r#","cache_creation":{"ephemeral_1h_input_tokens":2000}"#);
+        for lines in [[line(""), split.clone()], [split, line("")]] {
+            let p = parse_transcript(&lines.join("\n"), &PluginResolver::default());
+            assert_eq!(p.ccreate, 2_000);
+            assert!(p.buckets.values().all(|b| b.cache_write_1h == 2_000));
+        }
     }
 }

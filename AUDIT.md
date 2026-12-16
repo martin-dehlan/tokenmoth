@@ -36,15 +36,20 @@ counting version 2:
   main transcript (older versions: `agent-*.jsonl` in the project folder, or
   `isSidechain` lines in the main file). They are read with their session and stay
   separable (`usage_buckets[].subagent`). Per-turn data covers the main thread only.
+- One session can span several main files (a continuation names the session in its lines,
+  not in its file name). `backfill` counts them together. A report that finds no line of its
+  session sends nothing: zeros would replace a good row.
 - Prices depend on the model **version**, cache lifetime, fast mode and, for some
   models, prompt size. The table with its source and date is
   `backend/crates/api/src/pricing.rs`; an unlisted version uses the newest listed one
-  of its family, an unknown family the newest Opus, and the dashboard says so. Batch
+  of its family (`claude-3-…` ids the oldest), an unknown family the newest Opus, and the
+  dashboard says so. Batch
   and US-only inference prices are not applied.
 
 Summaries without `counting_version` (CLI up to 0.1.9) are stored as version 1 and shown
 as old estimates. `tokenmoth backfill` replaces them while the transcript still exists; a
-row never goes back to a lower version.
+row never goes back to a lower version. The API names the version it stores in
+`x-tokenmoth-counting-version`; without it `backfill` does not save its cutoff.
 
 ## Finding 2 — "Zero latency guaranteed" is false 🔴
 

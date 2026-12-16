@@ -106,13 +106,21 @@ fn parse_model(model: &str) -> (Option<&'static str>, Option<(u32, u32)>) {
 
 /// The price row for a model, and whether the list names exactly this version.
 /// Fallback: the newest listed version of the same family, else the newest Opus.
+/// Ids of the form `claude-3-5-haiku` are older than the list: the oldest listed
+/// version of their family is closer than the newest.
 fn find(model: &str) -> (&'static Listed, bool) {
     let (family, version) = parse_model(model);
     let mut same_family = PRICES.iter().filter(|l| Some(l.family) == family);
     if let Some(exact) = same_family.clone().find(|l| Some(l.version) == version) {
         return (exact, true);
     }
-    (same_family.next().unwrap_or(&PRICES[0]), false)
+    let retired = model.to_ascii_lowercase().contains("claude-3-");
+    let nearest = if retired {
+        same_family.last()
+    } else {
+        same_family.next()
+    };
+    (nearest.unwrap_or(&PRICES[0]), false)
 }
 
 /// False when the model is priced by the fallback in `find`.
@@ -219,7 +227,8 @@ mod tests {
         for (model, like) in [
             ("claude-sonnet-9-1", "claude-sonnet-5-5"),
             ("opus", "claude-opus-5-5"),
-            ("claude-3-5-haiku-20241022", "claude-haiku-5-5"),
+            ("claude-3-5-haiku-20241022", "claude-haiku-4-5"),
+            ("claude-3-7-sonnet-20250219", "claude-sonnet-4-0"),
             ("unknown", "claude-opus-5-5"),
             ("", "claude-opus-5-5"),
         ] {

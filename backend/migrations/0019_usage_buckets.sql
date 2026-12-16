@@ -10,7 +10,8 @@
 --   Sums to the row's token columns. Model names, flags and counts only, never
 --   content. '[]' for version 1 rows: cost then falls back to model_usage.
 --
--- Expand-only: the API before this change ignores both columns.
+-- Expand-only: the API before this change ignores both columns. It would also update a
+-- version 2 row without them, so the API goes out before the first CLI that sends version 2.
 alter table token_logs
     add column if not exists counting_version smallint not null default 1,
     add column if not exists usage_buckets jsonb not null default '[]'::jsonb;

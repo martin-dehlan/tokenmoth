@@ -1913,7 +1913,7 @@ async fn migration_0019_marks_existing_rows_as_old_counting() {
     let Some(db) = empty_db().await else {
         return;
     };
-    migrate_up_to(&db.pool, 17).await;
+    migrate_up_to(&db.pool, 18).await;
     let user = insert_user(&db.pool, "old@test.local").await;
     insert_session(&db.pool, user, "demo-app", 5).await;
     MIGRATOR.run(&db.pool).await.unwrap();
@@ -1923,6 +1923,30 @@ async fn migration_0019_marks_existing_rows_as_old_counting() {
             .await
             .unwrap();
     assert_eq!((version, buckets), (1, serde_json::json!([])));
+    db.drop_db().await;
+}
+
+/// A backfill saves its cutoff only when this header says the rows were kept as
+/// corrected ones; the CLI reads a missing one as an API from before #344.
+#[tokio::test]
+async fn ingest_names_the_counting_version_it_stores() {
+    use tower::ServiceExt;
+    let Some((db, app, key, _)) = empty_account().await else {
+        return;
+    };
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/telemetry")
+        .header("authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(corrected_body("s1").to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        res.headers()["x-tokenmoth-counting-version"],
+        crate::usage::CORRECT_COUNTING.to_string()
+    );
     db.drop_db().await;
 }
 
