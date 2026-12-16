@@ -73,8 +73,8 @@ function En() {
       <h3>b) Usage / telemetry data</h3>
       <p>
         TokenMoth records metrics about your Claude Code usage: token counts, estimated cost, model
-        names, repository names, session metadata and plugin/hook overhead. The locally installed
-        hook sends these via an API key to our API.{" "}
+        names, repository names, session metadata, plugin/hook overhead and the version of the
+        TokenMoth CLI. The locally installed hook sends these via an API key to our API.{" "}
         <strong>Transcripts/source code are not transmitted.</strong> Legal basis: performance of a
         contract (Art. 6(1)(b) GDPR).
       </p>
@@ -189,8 +189,8 @@ function De() {
       <h3>b) Nutzungs-/Telemetriedaten</h3>
       <p>
         TokenMoth erfasst Kennzahlen zu deiner Claude-Code-Nutzung: Token-Anzahl, geschätzte Kosten,
-        Modellnamen, Repository-Namen, Session-Metadaten und Plugin-/Hook-Overhead. Diese Daten
-        sendet der lokal installierte Hook über einen API-Schlüssel an unsere API.{" "}
+        Modellnamen, Repository-Namen, Session-Metadaten, Plugin-/Hook-Overhead und die Version der
+        TokenMoth-CLI. Diese Daten sendet der lokal installierte Hook über einen API-Schlüssel an unsere API.{" "}
         <strong>Transcripts/Quellcode-Inhalte werden nicht übertragen.</strong> Rechtsgrundlage:
         Vertragserfüllung (Art. 6 Abs. 1 lit. b DSGVO).
       </p>

@@ -1485,6 +1485,7 @@ fn desktop_telemetry_body(session_id: &str, args: &Value) -> Value {
         "cache_read_input_tokens": geti("cache_read_input_tokens"),
         "cache_creation_input_tokens": geti("cache_creation_input_tokens"),
         "source": "desktop_mcp",
+        "cli_version": env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -1524,7 +1525,8 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
 /// names only, never paths or schemas. `turn_usage`/`baseline_tokens`/`turn_count`
 /// are pure token counts per API call (#152); `mcp_calls` is invocation counts
 /// keyed by server name (#153); `model_usage` is per-model token totals keyed by
-/// model name (#model-breakdown). Nothing here can carry content.
+/// model name (#model-breakdown). `cli_version` is this binary's own version (#345).
+/// Nothing here can carry content.
 fn telemetry_body(
     session_id: &str,
     repo: &str,
@@ -1554,6 +1556,7 @@ fn telemetry_body(
         "baseline_tokens": baseline,
         "turn_count": p.turns.len(),
         "turn_usage": downsample_turns(&p.turns),
+        "cli_version": env!("CARGO_PKG_VERSION"),
     });
     if let Some(ts) = ended_at {
         body["ended_at"] = json!(ts);
@@ -2442,6 +2445,7 @@ mod tests {
         let args = json!({ "session_id": "d1", "input_tokens": 42, "model": "claude-opus-4-8" });
         let body = desktop_telemetry_body("d1", &args);
         assert_eq!(body["source"], "desktop_mcp");
+        assert_eq!(body["cli_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(body["input_tokens"], 42);
         assert_eq!(body["output_tokens"], 0); // missing → 0, never null
         assert_eq!(body["project_path"], "Claude Desktop");
@@ -2667,6 +2671,7 @@ mod tests {
                 "baseline_tokens",
                 "cache_creation_input_tokens",
                 "cache_read_input_tokens",
+                "cli_version",
                 "hook_overhead_breakdown",
                 "hook_overhead_tokens",
                 "input_tokens",
@@ -2696,6 +2701,10 @@ mod tests {
         assert_eq!(obj["turn_count"], json!(1));
         // turn_usage is pure numbers: [[input, cache_read, cache_creation, output]].
         assert_eq!(obj["turn_usage"], json!([[1, 3, 4, 2]]));
+        // cli_version is the plain x.y.z the API stores; any other shape it drops.
+        let version = obj["cli_version"].as_str().unwrap();
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert!(version.split('.').count() == 3 && parse_version(version).is_some());
     }
 
     #[test]
