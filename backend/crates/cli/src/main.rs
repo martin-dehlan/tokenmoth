@@ -17,7 +17,7 @@
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -811,6 +811,7 @@ fn cmd_report_dry_run() -> anyhow::Result<()> {
         .join("projects");
     let mut transcripts = Vec::new();
     collect_jsonl(&base, &mut transcripts);
+    transcripts.retain(|p| is_session_file(p));
     // Newest by mtime = the session the user just finished.
     let newest = transcripts
         .into_iter()
@@ -827,10 +828,10 @@ fn cmd_report_dry_run() -> anyhow::Result<()> {
         return Ok(());
     };
     let resolver = PluginResolver::load();
-    let Some(p) = parse_transcript_file(&path, &resolver) else {
+    let session_id = file_session_id(&path);
+    let Some(p) = parse_session(&session_id, &path, &resolver) else {
         anyhow::bail!("could not parse {}", path.display());
     };
-    let session_id = p.session_id.clone().unwrap_or_else(|| "<unknown>".into());
     let repo = resolve_repo(None, &p.cwd_counts, &p.touched_dir_counts);
     let mcp = mcp_servers(None, &p.cwd_counts);
     let body = telemetry_body(&session_id, &repo, &p, p.last_ts.as_deref(), &mcp);
@@ -883,14 +884,14 @@ fn process_report(key: &str, api_url: &str, buf: &str) -> anyhow::Result<()> {
     let cwd = hook.get("cwd").and_then(|v| v.as_str()).unwrap_or(".").to_string();
     let transcript_path = hook.get("transcript_path").and_then(|v| v.as_str());
 
-    // Aggregation semantics: SUM every message's usage across the session = total
-    // tokens processed (incl. repeated cache reads). `model` = last seen. The
+    // Aggregation semantics: SUM the usage of every API response of the session
+    // and its subagents, each counted once. `model` = last seen. The
     // resolver attributes hook overhead to the owning plugin (scans local configs).
     // Streamed line-by-line — transcripts reach hundreds of MB and the Stop hook
     // fires every turn, so the file is never slurped into memory (audit fix).
     let resolver = PluginResolver::load();
     let p = transcript_path
-        .and_then(|tp| parse_transcript_file(Path::new(tp), &resolver))
+        .and_then(|tp| parse_session(&session_id, Path::new(tp), &resolver))
         .unwrap_or_default();
 
     // Prefer the real git repo the session worked in over the launch cwd (#109).
@@ -1157,6 +1158,7 @@ fn cmd_backfill(
 
     let mut transcripts = Vec::new();
     collect_jsonl(&base, &mut transcripts);
+    transcripts.retain(|p| is_session_file(p));
     transcripts.sort();
     if transcripts.is_empty() {
         println!("no transcripts found under {}", base.display());
@@ -1171,48 +1173,7 @@ fn cmd_backfill(
 
     let resolver = PluginResolver::load();
 
-    // A session can span several .jsonl files (sidechains, post-compaction
-    // continuations). They share one `sessionId` and all upsert the SAME row, so
-    // keep only the richest parse per session (most total tokens) — that's the
-    // main transcript the live SessionEnd hook would have used. Without this, a
-    // 0-token fragment posted last would clobber the real row.
-    let mut best: HashMap<String, Backfilled> = HashMap::new();
-    let mut skipped = 0u32;
-    for path in &transcripts {
-        let Some(p) = parse_transcript_file(path, &resolver) else {
-            skipped += 1;
-            continue;
-        };
-        let Some(session_id) = p.session_id.clone() else {
-            skipped += 1; // no session id → can't upsert the right row
-            continue;
-        };
-        let repo = resolve_repo(None, &p.cwd_counts, &p.touched_dir_counts);
-        // Privacy/scoping filters (apply before the payload is even built).
-        if let Some(want) = repo_filter {
-            if repo != want {
-                continue;
-            }
-        }
-        if let Some(cutoff) = effective_since {
-            // ISO-8601 timestamps order lexically, so a prefix compare against a
-            // YYYY-MM-DD cutoff is correct. No timestamp → treat as before cutoff.
-            match p.last_ts.as_deref() {
-                Some(ts) if ts >= cutoff => {}
-                _ => continue,
-            }
-        }
-        let mcp = mcp_servers(None, &p.cwd_counts);
-        let score = p.input + p.output + p.cread + p.ccreate + p.overhead;
-        let body = telemetry_body(&session_id, &repo, &p, p.last_ts.as_deref(), &mcp);
-        let entry = Backfilled { repo, score, body, ended_at: p.last_ts.clone() };
-        match best.get(&session_id) {
-            Some(prev) if prev.score >= score => {}
-            _ => { best.insert(session_id, entry); }
-        }
-    }
-
-    let sessions: Vec<Backfilled> = best.into_values().collect();
+    let (sessions, skipped) = sessions_to_send(&transcripts, &resolver, repo_filter, effective_since);
     let total = sessions.len();
     if total == 0 {
         println!("nothing to backfill after filters ({skipped} file(s) skipped).");
@@ -1274,13 +1235,62 @@ fn cmd_backfill(
         std::process::exit(1);
     }
     // Only advance the cutoff on a fully clean run — a partial failure must stay
-    // re-sendable on the next pass.
-    if let Some(ts) = batch_max {
+    // re-sendable on the next pass. A filtered run left sessions out, so the next
+    // plain run must still look at them.
+    if let Some(ts) = batch_max.filter(|_| repo_filter.is_none() && since.is_none()) {
         if let Err(e) = write_cutoff(api_url, &ts) {
             eprintln!("note: couldn't save backfill cutoff: {e}");
         }
     }
     Ok(())
+}
+
+/// Parse every transcript into one entry per session, after the filters. Returns
+/// the entries and the number of files that are no transcript. The API replaces
+/// a session's row, so sending an entry again never adds to it.
+fn sessions_to_send(
+    transcripts: &[PathBuf],
+    resolver: &PluginResolver,
+    repo_filter: Option<&str>,
+    since: Option<&str>,
+) -> (Vec<Backfilled>, u32) {
+    // The same session in two project folders: keep the richer copy.
+    let mut best: HashMap<String, Backfilled> = HashMap::new();
+    let mut skipped = 0u32;
+    for path in transcripts {
+        let session_id = file_session_id(path);
+        // No line of the session the file is named after → not a transcript.
+        let Some(p) = parse_session(&session_id, path, resolver).filter(|p| p.session_id.is_some())
+        else {
+            skipped += 1;
+            continue;
+        };
+        let repo = resolve_repo(None, &p.cwd_counts, &p.touched_dir_counts);
+        // Privacy/scoping filters (apply before the payload is even built).
+        if repo_filter.is_some_and(|want| repo != want) {
+            continue;
+        }
+        // ISO-8601 timestamps order lexically, so a prefix compare against a
+        // YYYY-MM-DD cutoff is correct. No timestamp → treat as before cutoff.
+        if since.is_some_and(|cutoff| p.last_ts.as_deref().is_none_or(|ts| ts < cutoff)) {
+            continue;
+        }
+        let mcp = mcp_servers(None, &p.cwd_counts);
+        let score = p.input + p.output + p.cread + p.ccreate + p.overhead;
+        let body = telemetry_body(&session_id, &repo, &p, p.last_ts.as_deref(), &mcp);
+        let entry = Backfilled { repo, score, body, ended_at: p.last_ts.clone() };
+        match best.get(&session_id) {
+            Some(prev) if prev.score >= score => {}
+            _ => { best.insert(session_id, entry); }
+        }
+    }
+    (best.into_values().collect(), skipped)
+}
+
+/// Cutoffs are kept per API and counting version: the first `backfill` after the
+/// counting changed finds none and sends the whole history again.
+fn cutoff_key(api_url: &str) -> String {
+    format!("{api_url}#v{COUNTING_VERSION}")
 }
 
 /// Per-machine state file recording the last backfill cutoff for each api_url,
@@ -1293,7 +1303,7 @@ fn cutoff_state_path() -> Option<PathBuf> {
 fn read_cutoff(api_url: &str) -> Option<String> {
     let raw = std::fs::read_to_string(cutoff_state_path()?).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;
-    v.get(api_url)?.as_str().map(str::to_string)
+    v.get(cutoff_key(api_url))?.as_str().map(str::to_string)
 }
 
 fn write_cutoff(api_url: &str, ts: &str) -> anyhow::Result<()> {
@@ -1303,7 +1313,7 @@ fn write_cutoff(api_url: &str, ts: &str) -> anyhow::Result<()> {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({}));
     if let Some(obj) = v.as_object_mut() {
-        obj.insert(api_url.to_string(), json!(ts));
+        obj.insert(cutoff_key(api_url), json!(ts));
     }
     atomic_write(&path, &(serde_json::to_string_pretty(&v)? + "\n"), None)
 }
@@ -1556,8 +1566,9 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
 /// names only, never paths or schemas. `turn_usage`/`baseline_tokens`/`turn_count`
 /// are pure token counts per API call (#152); `mcp_calls` is invocation counts
 /// keyed by server name (#153); `model_usage` is per-model token totals keyed by
-/// model name (#model-breakdown). `cli_version` is this binary's own version (#345).
-/// Nothing here can carry content.
+/// model name (#model-breakdown); `usage_buckets` is the same counts split by
+/// model, subagent yes/no, fast mode and prompt size (#344). `cli_version` is this
+/// binary's own version (#345). Nothing here can carry content.
 fn telemetry_body(
     session_id: &str,
     repo: &str,
@@ -1573,6 +1584,23 @@ fn telemetry_body(
     // the parser (e.g. a local model file) still can't leave (#349).
     let repo = name_only(repo);
     let mcp: Vec<String> = mcp.iter().map(|s| name_only(s)).collect();
+    let buckets: Vec<Value> = p
+        .buckets
+        .iter()
+        .map(|(k, t)| {
+            json!({
+                "model": k.model,
+                "subagent": k.subagent,
+                "fast": k.fast,
+                "over_100k": k.over_100k,
+                "input": t.input,
+                "cache_read": t.cache_read,
+                "cache_write_5m": t.cache_write_5m,
+                "cache_write_1h": t.cache_write_1h,
+                "output": t.output,
+            })
+        })
+        .collect();
     let mut body = json!({
         "session_id": session_id,
         // basename only — never the absolute cwd (no username / dir structure leak)
@@ -1594,6 +1622,8 @@ fn telemetry_body(
         "turn_count": p.turns.len(),
         "turn_usage": downsample_turns(&p.turns),
         "cli_version": env!("CARGO_PKG_VERSION"),
+        "counting_version": COUNTING_VERSION,
+        "usage_buckets": buckets,
     });
     if let Some(ts) = ended_at {
         body["ended_at"] = json!(ts);
@@ -1657,6 +1687,48 @@ fn mcp_servers(primary_cwd: Option<&str>, cwd_counts: &HashMap<String, i64>) -> 
     Vec::new()
 }
 
+/// How this CLI counts, sent with every summary so the API can tell a corrected
+/// total from an old one. 1 (never sent) counted every transcript line and no
+/// subagents; 2 counts each response once and includes subagents (#344).
+/// Raising it makes the next plain `backfill` read the whole history again.
+const COUNTING_VERSION: i64 = 2;
+
+/// Prompts above this size are flagged per bucket: some models charge more for
+/// them. Which ones, and how much, only the API knows.
+const LONG_PROMPT_TOKENS: i64 = 100_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct BucketKey {
+    model: String,
+    subagent: bool,
+    fast: bool,
+    over_100k: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct BucketTokens {
+    input: i64,
+    cache_read: i64,
+    cache_write_5m: i64,
+    cache_write_1h: i64,
+    output: i64,
+}
+
+impl BucketTokens {
+    fn zip(&mut self, o: &BucketTokens, f: fn(i64, i64) -> i64) {
+        self.input = f(self.input, o.input);
+        self.cache_read = f(self.cache_read, o.cache_read);
+        self.cache_write_5m = f(self.cache_write_5m, o.cache_write_5m);
+        self.cache_write_1h = f(self.cache_write_1h, o.cache_write_1h);
+        self.output = f(self.output, o.output);
+    }
+
+    /// `[input, cache_read, cache_creation, output]`.
+    fn as_turn(&self) -> [i64; 4] {
+        [self.input, self.cache_read, self.cache_write_5m + self.cache_write_1h, self.output]
+    }
+}
+
 /// Aggregated transcript stats.
 #[derive(Default)]
 struct Parsed {
@@ -1667,8 +1739,10 @@ struct Parsed {
     overhead: i64,
     /// Per-hook overhead tokens, keyed by `hookName` (#83).
     breakdown: HashMap<String, i64>,
-    /// Per-API-call usage `[input, cache_read, cache_creation, output]` in
-    /// transcript order — the raw material for the Cost Anatomy view (#152).
+    /// Per-API-call usage `[input, cache_read, cache_creation, output]` of the
+    /// main thread in transcript order — the raw material for the Cost Anatomy
+    /// view (#152). Subagents have their own context, so their calls would break
+    /// the curve: they count in the totals and `buckets` only.
     turns: Vec<[i64; 4]>,
     /// Tool invocations per MCP server, parsed from `tool_use` names
     /// (`mcp__<server>__<tool>`). Server segment only — never the tool name
@@ -1680,6 +1754,9 @@ struct Parsed {
     /// session) so the breakdown isn't mis-attributed. Model ids are not
     /// content — names + counts only.
     model_usage: HashMap<String, [i64; 4]>,
+    /// The same tokens split by everything a price can depend on (#344).
+    /// Sums to the four totals above.
+    buckets: BTreeMap<BucketKey, BucketTokens>,
     model: Option<String>,
     /// Session id from the transcript (`sessionId`) — used by `backfill` to
     /// upsert the right row. Empty on a live report (id comes from the hook).
@@ -1698,139 +1775,281 @@ struct Parsed {
     last_ts: Option<String>,
 }
 
-/// Open and stream-parse a transcript file. None if the file can't be opened
-/// (lets backfill count it as skipped; the live report treats it as empty).
-fn parse_transcript_file(path: &Path, resolver: &PluginResolver) -> Option<Parsed> {
+/// A main transcript, as opposed to a subagent's: those are read with their session.
+fn is_session_file(path: &Path) -> bool {
+    !is_agent_file(path) && !path.components().any(|c| c.as_os_str() == "subagents")
+}
+
+/// Claude Code names the main transcript after its session: the same id the hook
+/// payload carries, so `backfill` and the live report update one row.
+fn file_session_id(path: &Path) -> String {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string()
+}
+
+/// Parse a whole session: its main transcript plus every subagent transcript.
+/// Both the live report and `backfill` count through here, so they agree.
+/// None if the main transcript can't be opened.
+fn parse_session(session_id: &str, transcript: &Path, resolver: &PluginResolver) -> Option<Parsed> {
+    let mut sp = SessionParser::new(Some(session_id));
+    let f = std::fs::File::open(transcript).ok()?;
+    sp.read(BufReader::new(f), resolver, false);
+    for path in subagent_files(session_id, transcript) {
+        if let Ok(f) = std::fs::File::open(&path) {
+            sp.read(BufReader::new(f), resolver, true);
+        }
+    }
+    Some(sp.finish())
+}
+
+fn is_agent_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("agent-"))
+}
+
+/// Subagent transcripts of a session: `<session>/subagents/**/agent-*.jsonl`
+/// beside the main file, and in older Claude Code versions `agent-*.jsonl` in
+/// the same folder, shared by all sessions of the project.
+fn subagent_files(session_id: &str, transcript: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_jsonl(&transcript.with_extension("").join("subagents"), &mut files);
+    files.retain(|p| is_agent_file(p));
+    for e in transcript.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let p = e.path();
+        if is_agent_file(&p)
+            && p.extension().is_some_and(|x| x == "jsonl")
+            && first_session_id(&p).as_deref() == Some(session_id)
+        {
+            files.push(p);
+        }
+    }
+    files.sort();
+    files
+}
+
+/// `sessionId` of the first line that has one (looks at a few lines only).
+fn first_session_id(path: &Path) -> Option<String> {
     let f = std::fs::File::open(path).ok()?;
-    Some(parse_transcript_reader(BufReader::new(f), resolver))
+    BufReader::new(f).lines().take(5).map_while(Result::ok).find_map(|l| {
+        let v: Value = serde_json::from_str(&l).ok()?;
+        v.get("sessionId")?.as_str().map(str::to_string)
+    })
 }
 
 /// In-memory convenience wrapper for the test-suite (same semantics as the
 /// streaming reader — that's the point).
 #[cfg(test)]
 fn parse_transcript(content: &str, resolver: &PluginResolver) -> Parsed {
-    parse_transcript_reader(content.as_bytes(), resolver)
+    let mut sp = SessionParser::new(None);
+    sp.read(content.as_bytes(), resolver, false);
+    sp.finish()
 }
 
-/// Sum per-message `usage` across a transcript JSONL, plus estimate hook/plugin
-/// overhead from `attachment` entries that carry a `hookEvent` + injected
-/// `content` (SessionStart plugins, MCP context, PreToolUse hooks, …), attributed
-/// per `hookName`. Token estimate ≈ content length / 4.
+/// One API response, merged from all transcript lines that carry it.
+struct Response {
+    key: BucketKey,
+    tokens: BucketTokens,
+}
+
+/// Aggregates the transcript files of ONE session.
+/// Claude Code writes a response as one line per content block and repeats the
+/// same `usage` on each, so usage is kept per `message.id`, never per line. The
+/// ids are shared across the session's files: a forked subagent starts with a
+/// copy of its parent's lines.
+/// Hook/plugin overhead is estimated from `attachment` entries that carry a
+/// `hookEvent` + injected `content`, attributed per hook (content length / 4).
 /// STREAMING: consumes one line at a time — transcripts reach hundreds of MB and
-/// the Stop hook fires every turn, so the file must never be slurped whole.
-/// Malformed/unreadable lines are skipped, as before.
-fn parse_transcript_reader<R: BufRead>(reader: R, resolver: &PluginResolver) -> Parsed {
-    let mut p = Parsed::default();
-    for line in reader.lines() {
-        let Ok(line) = line else { continue }; // e.g. invalid UTF-8 → skip line
-        let v: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
+/// the Stop hook fires every turn, so a file must never be slurped whole.
+#[derive(Default)]
+struct SessionParser {
+    /// Only lines of this session count; None accepts every line.
+    session_id: Option<String>,
+    p: Parsed,
+    responses: Vec<Response>,
+    by_id: HashMap<String, usize>,
+    seen_lines: HashSet<String>,
+    seen_tools: HashSet<String>,
+}
+
+impl SessionParser {
+    fn new(session_id: Option<&str>) -> Self {
+        Self { session_id: session_id.map(str::to_string), ..Default::default() }
+    }
+
+    /// A line copied in from another session (resume, fork): it is counted there.
+    fn is_foreign(&self, v: &Value) -> bool {
+        let Some(own) = self.session_id.as_deref() else { return false };
+        let other = |x: Option<&Value>| x.and_then(|s| s.as_str()).is_some_and(|s| s != own);
+        other(v.get("sessionId")) || other(v.get("forkedFrom").and_then(|f| f.get("sessionId")))
+    }
+
+    fn add_usage(&mut self, v: &Value, msg: &Value, u: &Value, subagent: bool) {
+        let model = msg.get("model").and_then(|x| x.as_str()).unwrap_or("unknown");
+        let cache_total = as_i64(u, "cache_creation_input_tokens");
+        // Without a split (older transcripts) all writes count as 5-minute ones.
+        let cache_write_1h = u
+            .get("cache_creation")
+            .map_or(0, |c| as_i64(c, "ephemeral_1h_input_tokens"))
+            .clamp(0, cache_total.max(0));
+        let tokens = BucketTokens {
+            input: as_i64(u, "input_tokens"),
+            cache_read: as_i64(u, "cache_read_input_tokens"),
+            cache_write_5m: cache_total - cache_write_1h,
+            cache_write_1h,
+            output: as_i64(u, "output_tokens"),
         };
-        let msg = v.get("message");
-        if let Some(u) = msg.and_then(|m| m.get("usage")) {
-            let (i, o, cr, cc) = (
-                as_i64(u, "input_tokens"),
-                as_i64(u, "output_tokens"),
-                as_i64(u, "cache_read_input_tokens"),
-                as_i64(u, "cache_creation_input_tokens"),
-            );
-            p.input += i;
-            p.output += o;
-            p.cread += cr;
-            p.ccreate += cc;
-            p.turns.push([i, cr, cc, o]);
-            // Attribute this call's tokens to the model that produced it (same
-            // message). Synthetic pseudo-models (`<synthetic>`) fold into
-            // "unknown" so per-model totals still sum to the session total.
-            let model = msg
-                .and_then(|m| m.get("model"))
-                .and_then(|x| x.as_str())
-                .filter(|m| !m.starts_with('<'))
-                .unwrap_or("unknown");
-            let e = p.model_usage.entry(model.to_string()).or_insert([0; 4]);
-            e[0] += i;
-            e[1] += cr;
-            e[2] += cc;
-            e[3] += o;
+        // `<synthetic>` lines are written by Claude Code itself, no API call.
+        // Should one ever carry tokens, "unknown" keeps the sums complete.
+        let synthetic = model.starts_with('<');
+        if synthetic && tokens == BucketTokens::default() {
+            return;
         }
-        // Count MCP tool invocations: assistant content carries `tool_use`
-        // blocks named `mcp__<server>__<tool>`. PRIVACY: only the server
-        // segment is kept — never the tool name, input, or result (#153).
-        if let Some(content) = msg.and_then(|m| m.get("content")).and_then(|c| c.as_array()) {
-            for item in content {
-                if item.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
+        let key = BucketKey {
+            model: if synthetic { "unknown" } else { model }.to_string(),
+            subagent,
+            fast: u.get("speed").and_then(|x| x.as_str()) == Some("fast"),
+            over_100k: false, // set in finish(), once the prompt size is final
+        };
+        let id = msg.get("id").or_else(|| v.get("requestId")).and_then(|x| x.as_str());
+        if let Some(&i) = id.and_then(|id| self.by_id.get(id)) {
+            // Early lines of a streamed response can hold partial counts.
+            self.responses[i].tokens.zip(&tokens, i64::max);
+            return;
+        }
+        if let Some(id) = id {
+            self.by_id.insert(id.to_string(), self.responses.len());
+        }
+        self.responses.push(Response { key, tokens });
+    }
+
+    fn finish(self) -> Parsed {
+        let mut p = self.p;
+        for Response { mut key, tokens } in self.responses {
+            let turn = tokens.as_turn();
+            key.over_100k = turn[0] + turn[1] + turn[2] > LONG_PROMPT_TOKENS;
+            p.input += turn[0];
+            p.cread += turn[1];
+            p.ccreate += turn[2];
+            p.output += turn[3];
+            if !key.subagent {
+                p.turns.push(turn);
+            }
+            let per_model = p.model_usage.entry(key.model.clone()).or_insert([0; 4]);
+            for (acc, n) in per_model.iter_mut().zip(turn) {
+                *acc += n;
+            }
+            p.buckets.entry(key).or_default().zip(&tokens, |a, b| a + b);
+        }
+        p
+    }
+
+    /// Add one transcript file. Malformed/unreadable lines are skipped.
+    fn read<R: BufRead>(&mut self, reader: R, resolver: &PluginResolver, agent_file: bool) {
+        for line in reader.lines() {
+            let Ok(line) = line else { continue }; // e.g. invalid UTF-8 → skip line
+            let v: Value = match serde_json::from_str(&line) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if self.is_foreign(&v) {
+                continue;
+            }
+            if let Some(id) = v.get("uuid").and_then(|x| x.as_str()) {
+                if !self.seen_lines.insert(id.to_string()) {
                     continue;
                 }
-                // Touched-file directory for repo attribution (#217). Read/Edit/
-                // Write/NotebookEdit carry the target in `input.file_path` (or
-                // `notebook_path`/`path`). PRIVACY: only the parent directory is
-                // kept — to resolve its git repo — never the file path itself.
-                for key in ["file_path", "notebook_path", "path"] {
-                    if let Some(fp) = item.get("input").and_then(|i| i.get(key)).and_then(|x| x.as_str())
-                    {
-                        if let Some(dir) = parent_dir(fp) {
-                            *p.touched_dir_counts.entry(dir).or_insert(0) += 1;
+            }
+            // Older Claude Code versions wrote subagent lines into the main file.
+            let subagent = agent_file || v.get("isSidechain").and_then(|x| x.as_bool()) == Some(true);
+            let msg = v.get("message");
+            if let Some((m, u)) = msg.and_then(|m| Some((m, m.get("usage")?))) {
+                self.add_usage(&v, m, u, subagent);
+            }
+            let p = &mut self.p;
+            // Count MCP tool invocations: assistant content carries `tool_use`
+            // blocks named `mcp__<server>__<tool>`. PRIVACY: only the server
+            // segment is kept — never the tool name, input, or result (#153).
+            if let Some(content) = msg.and_then(|m| m.get("content")).and_then(|c| c.as_array()) {
+                for item in content {
+                    if item.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
+                        continue;
+                    }
+                    if let Some(id) = item.get("id").and_then(|x| x.as_str()) {
+                        if !self.seen_tools.insert(id.to_string()) {
+                            continue;
                         }
-                        break; // one path per tool_use is enough
+                    }
+                    // Touched-file directory for repo attribution (#217). Read/Edit/
+                    // Write/NotebookEdit carry the target in `input.file_path` (or
+                    // `notebook_path`/`path`). PRIVACY: only the parent directory is
+                    // kept — to resolve its git repo — never the file path itself.
+                    for key in ["file_path", "notebook_path", "path"] {
+                        if let Some(fp) = item.get("input").and_then(|i| i.get(key)).and_then(|x| x.as_str())
+                        {
+                            if let Some(dir) = parent_dir(fp) {
+                                *p.touched_dir_counts.entry(dir).or_insert(0) += 1;
+                            }
+                            break; // one path per tool_use is enough
+                        }
+                    }
+                    // MCP server name (#153): `mcp__<server>__<tool>` → server only.
+                    let Some(name) = item.get("name").and_then(|n| n.as_str()) else { continue };
+                    let Some(rest) = name.strip_prefix("mcp__") else { continue };
+                    let server = rest.split("__").next().unwrap_or(rest);
+                    if !server.is_empty() {
+                        *p.mcp_calls.entry(server.to_string()).or_insert(0) += 1;
                     }
                 }
-                // MCP server name (#153): `mcp__<server>__<tool>` → server only.
-                let Some(name) = item.get("name").and_then(|n| n.as_str()) else { continue };
-                let Some(rest) = name.strip_prefix("mcp__") else { continue };
-                let server = rest.split("__").next().unwrap_or(rest);
-                if !server.is_empty() {
-                    *p.mcp_calls.entry(server.to_string()).or_insert(0) += 1;
+            }
+            // Model, repo folder and session id describe the main thread.
+            if let Some(m) = msg.and_then(|m| m.get("model")).and_then(|x| x.as_str()).filter(|_| !subagent) {
+                // Skip Claude Code's pseudo-models (`<synthetic>`, `<unknown>`) so a
+                // session ending on a synthetic turn keeps its real model (#108).
+                if !m.starts_with('<') {
+                    p.model = Some(m.to_string());
                 }
             }
-        }
-        if let Some(m) = msg.and_then(|m| m.get("model")).and_then(|x| x.as_str()) {
-            // Skip Claude Code's pseudo-models (`<synthetic>`, `<unknown>`) so a
-            // session ending on a synthetic turn keeps its real model (#108).
-            if !m.starts_with('<') {
-                p.model = Some(m.to_string());
+            // Session metadata for backfill / repo attribution. `sessionId` (first
+            // wins) and the `timestamp` (last wins = real end time); `cwd` is counted
+            // so we can pick the dominant git repo a session actually worked in (#109).
+            if p.session_id.is_none() {
+                if let Some(s) = v.get("sessionId").and_then(|x| x.as_str()).filter(|s| is_plain_id(s)) {
+                    p.session_id = Some(s.to_string());
+                }
             }
-        }
-        // Session metadata for backfill / repo attribution. `sessionId` (first
-        // wins) and the `timestamp` (last wins = real end time); `cwd` is counted
-        // so we can pick the dominant git repo a session actually worked in (#109).
-        if p.session_id.is_none() {
-            if let Some(s) = v.get("sessionId").and_then(|x| x.as_str()).filter(|s| is_plain_id(s)) {
-                p.session_id = Some(s.to_string());
+            if let Some(c) = v.get("cwd").and_then(|x| x.as_str()).filter(|_| !subagent) {
+                *p.cwd_counts.entry(c.to_string()).or_insert(0) += 1;
             }
-        }
-        if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
-            *p.cwd_counts.entry(c.to_string()).or_insert(0) += 1;
-        }
-        if let Some(ts) = v.get("timestamp").and_then(|x| x.as_str()) {
-            p.last_ts = Some(ts.to_string());
-        }
-        // Hook/plugin context injected on a lifecycle event lives under
-        // `attachment` (hook_success / hook_additional_context), carrying
-        // `hookEvent` + `hookName` + the injected `content`.
-        if let Some(a) = v.get("attachment") {
-            if let Some(ev) = a.get("hookEvent").and_then(|x| x.as_str()) {
-                if let Some(c) = a.get("content").and_then(|x| x.as_str()) {
-                    let tok = (hook_content_len(c) / 4) as i64;
-                    if tok > 0 {
-                        p.overhead += tok;
-                        // Attribute to the specific hook script (which plugin) so the
-                        // breakdown reads "inject-claude-md ~12k" instead of lumping
-                        // every plugin under "SessionStart:startup".
-                        let command = a.get("command").and_then(|x| x.as_str()).unwrap_or("");
-                        let hook_name = a.get("hookName").and_then(|x| x.as_str());
-                        // Prefer the owning plugin's name; fall back to script/hook label.
-                        let label = resolver
-                            .resolve(command)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| hook_label(ev, hook_name, command));
-                        *p.breakdown.entry(label).or_insert(0) += tok;
+            if let Some(ts) = v.get("timestamp").and_then(|x| x.as_str()) {
+                // Several files: the newest wins (ISO-8601 orders as text).
+                if p.last_ts.as_deref().is_none_or(|last| last < ts) {
+                    p.last_ts = Some(ts.to_string());
+                }
+            }
+            // Hook/plugin context injected on a lifecycle event lives under
+            // `attachment` (hook_success / hook_additional_context), carrying
+            // `hookEvent` + `hookName` + the injected `content`.
+            if let Some(a) = v.get("attachment") {
+                if let Some(ev) = a.get("hookEvent").and_then(|x| x.as_str()) {
+                    if let Some(c) = a.get("content").and_then(|x| x.as_str()) {
+                        let tok = (hook_content_len(c) / 4) as i64;
+                        if tok > 0 {
+                            p.overhead += tok;
+                            // Attribute to the specific hook script (which plugin) so the
+                            // breakdown reads "inject-claude-md ~12k" instead of lumping
+                            // every plugin under "SessionStart:startup".
+                            let command = a.get("command").and_then(|x| x.as_str()).unwrap_or("");
+                            let hook_name = a.get("hookName").and_then(|x| x.as_str());
+                            // Prefer the owning plugin's name; fall back to script/hook label.
+                            let label = resolver
+                                .resolve(command)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| hook_label(ev, hook_name, command));
+                            *p.breakdown.entry(label).or_insert(0) += tok;
+                        }
                     }
                 }
             }
         }
     }
-    p
 }
 
 fn as_i64(u: &Value, k: &str) -> i64 {
@@ -2756,6 +2975,15 @@ mod tests {
             turns: vec![[1, 3, 4, 2]],
             mcp_calls: HashMap::from([("vercel".to_string(), 3)]),
             model_usage: HashMap::from([("claude-opus-4-8".to_string(), [1, 3, 4, 2])]),
+            buckets: BTreeMap::from([(
+                BucketKey {
+                    model: "claude-opus-4-8".to_string(),
+                    subagent: true,
+                    fast: false,
+                    over_100k: false,
+                },
+                BucketTokens { input: 1, cache_read: 3, cache_write_5m: 1, cache_write_1h: 3, output: 2 },
+            )]),
             model: Some("claude-opus-4-8".to_string()),
             ..Default::default()
         };
@@ -2773,6 +3001,7 @@ mod tests {
                 "cache_creation_input_tokens",
                 "cache_read_input_tokens",
                 "cli_version",
+                "counting_version",
                 "hook_overhead_breakdown",
                 "hook_overhead_tokens",
                 "input_tokens",
@@ -2786,7 +3015,16 @@ mod tests {
                 "session_id",
                 "turn_count",
                 "turn_usage",
+                "usage_buckets",
             ]
+        );
+        // usage_buckets carries only a model id, three flags and counts.
+        assert_eq!(
+            obj["usage_buckets"],
+            json!([{
+                "model": "claude-opus-4-8", "subagent": true, "fast": false, "over_100k": false,
+                "input": 1, "cache_read": 3, "cache_write_5m": 1, "cache_write_1h": 3, "output": 2,
+            }])
         );
         // project_path must be the basename, never an absolute path.
         assert_eq!(obj["project_path"], json!("tokenmoth"));
@@ -3278,5 +3516,108 @@ mod tests {
             counts.insert("D:\\".to_string(), 99); // dominant but not a repo
             assert_eq!(resolve_repo(None, &counts, &touched), expected);
         }
+    }
+
+    // ---- correct totals (#344) ----
+
+    const DEMO_SESSION: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn fixture_projects() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/projects")
+    }
+
+    /// Made-up session: 2 main responses over 5 lines, one line copied in from
+    /// another session, a subagent that starts with a copy of a parent line, and
+    /// a subagent with a prompt over 100k tokens.
+    fn parse_fixture() -> Parsed {
+        let path = fixture_projects().join(format!("-home-dev-demo-app/{DEMO_SESSION}.jsonl"));
+        parse_session(DEMO_SESSION, &path, &PluginResolver::default()).unwrap()
+    }
+
+    #[test]
+    fn a_response_over_several_lines_counts_once() {
+        let p = parse_fixture();
+        // main thread only: m1 (its first line holds a partial output count) + m2
+        assert_eq!(p.model_usage["claude-opus-5-5"], [15, 20_000, 21_000, 700]);
+        assert_eq!(p.turns, vec![[10, 0, 20_000, 500], [5, 20_000, 1_000, 200]]);
+        assert_eq!(p.model.as_deref(), Some("claude-opus-5-5"));
+    }
+
+    #[test]
+    fn subagent_files_count_in_the_totals_and_stay_separable() {
+        let p = parse_fixture();
+        assert_eq!([p.input, p.cread, p.ccreate, p.output], [117, 130_000, 26_000, 1_050]);
+        assert_eq!(p.mcp_calls["demo"], 3, "tool calls of subagents included");
+        let key = |model: &str, subagent, over_100k| BucketKey {
+            model: model.to_string(),
+            subagent,
+            fast: false,
+            over_100k,
+        };
+        let bucket = |input, cache_read, cache_write_5m, cache_write_1h, output| BucketTokens {
+            input,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            output,
+        };
+        assert_eq!(
+            p.buckets,
+            BTreeMap::from([
+                (key("claude-opus-5-5", false, false), bucket(15, 20_000, 1_000, 20_000, 700)),
+                (key("claude-sonnet-5-5", true, false), bucket(100, 0, 5_000, 0, 300)),
+                (key("claude-haiku-5-5", true, true), bucket(2, 110_000, 0, 0, 50)),
+            ])
+        );
+    }
+
+    #[test]
+    fn subagent_lines_in_older_layouts_are_found() {
+        let dir = std::env::temp_dir().join(format!("tm_old_agents_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |sid: &str, id: &str, side: bool| {
+            json!({"sessionId": sid, "isSidechain": side,
+                   "message": {"id": id, "model": "claude-opus-4-8", "usage": {"output_tokens": 1}}})
+            .to_string()
+        };
+        std::fs::write(dir.join("s1.jsonl"), line("s1", "a", false) + "\n" + &line("s1", "b", true)).unwrap();
+        std::fs::write(dir.join("agent-x.jsonl"), line("s1", "c", true)).unwrap();
+        std::fs::write(dir.join("agent-y.jsonl"), line("s2", "d", true)).unwrap();
+        let p = parse_session("s1", &dir.join("s1.jsonl"), &PluginResolver::default()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(p.output, 3, "main + inline sidechain + own agent file, not s2's");
+        assert_eq!(p.turns.len(), 1);
+    }
+
+    #[test]
+    fn lines_without_ids_fast_mode_and_forks() {
+        let usage = r#""usage":{"output_tokens":5,"speed":"fast"}"#;
+        let no_id = format!(r#"{{"message":{{"model":"claude-opus-5-5",{usage}}}}}"#);
+        let fork = format!(r#"{{"forkedFrom":{{"sessionId":"other"}},"sessionId":"own","message":{{"id":"z",{usage}}}}}"#);
+        let mut sp = SessionParser::new(Some("own"));
+        sp.read(format!("{no_id}\n{no_id}\n{fork}").as_bytes(), &PluginResolver::default(), false);
+        let p = sp.finish();
+        assert_eq!(p.output, 10, "no id to match on: both count; the forked line does not");
+        assert!(p.buckets.keys().all(|k| k.fast));
+    }
+
+    #[test]
+    fn backfill_sends_one_entry_per_session_and_the_same_one_again() {
+        let mut files = Vec::new();
+        collect_jsonl(&fixture_projects(), &mut files);
+        assert_eq!(files.len(), 3);
+        files.retain(|p| is_session_file(p));
+        let run = || sessions_to_send(&files, &PluginResolver::default(), None, None).0;
+        let (first, again) = (run(), run());
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].body["session_id"], json!(DEMO_SESSION));
+        assert_eq!(first[0].body["output_tokens"], json!(1_050));
+        assert_eq!(first[0].body, again[0].body);
+    }
+
+    #[test]
+    fn a_cutoff_saved_by_an_older_counting_does_not_hide_history() {
+        assert_ne!(cutoff_key("https://api.example"), "https://api.example");
+        assert!(cutoff_key("https://api.example").ends_with("#v2"));
     }
 }
