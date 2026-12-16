@@ -21,31 +21,38 @@ function Op({ value }: { value: string }) {
   return <>{value}</>;
 }
 
+const RECIPIENTS: Record<Locale, string> = {
+  en: "Recipients and processors",
+  de: "Empfänger und Auftragsverarbeiter",
+};
+
 function SubprocessorTable({ locale }: { locale: Locale }) {
   const h =
     locale === "de"
       ? ["Dienst", "Zweck", "Region", "Transfer"]
       : ["Service", "Purpose", "Region", "Transfer"];
   return (
-    <table>
-      <thead>
-        <tr>
-          {h.map((x) => (
-            <th key={x}>{x}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {subprocessors.map((s) => (
-          <tr key={s.name}>
-            <td>{s.name}</td>
-            <td>{s.purpose[locale]}</td>
-            <td>{s.region[locale]}</td>
-            <td>{s.transfer[locale]}</td>
+    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={RECIPIENTS[locale]}>
+      <table>
+        <thead>
+          <tr>
+            {h.map((x) => (
+              <th key={x}>{x}</th>
+            ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {subprocessors.map((s) => (
+            <tr key={s.name}>
+              <td>{s.name}</td>
+              <td>{s.purpose[locale]}</td>
+              <td>{s.region[locale]}</td>
+              <td>{s.transfer[locale]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
