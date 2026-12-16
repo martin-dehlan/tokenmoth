@@ -55,6 +55,7 @@ export type ModelUsage = {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
+  priceListed: boolean; // false: version not on the price list, fallback price used (#344)
 };
 
 export type Trends = {
@@ -88,6 +89,10 @@ export type DashboardData = {
   overheadByHook: HookOverhead[]; // overhead tokens per plugin/hook (#85)
   mcpUsage: McpUsage[]; // loaded vs called per MCP server (#153)
   avgBaselineTokens: number; // avg measured first-call context (#152)
+  subagentTokens: number; // part of the window's tokens used by subagents (#344)
+  subagentCostUsd: number;
+  oldEstimateSessions: number; // counted by a CLI before #344, not imported again
+  pricesAsOf: string | null; // day the API's price table was checked
   // "demo" is only ever returned for anonymous visitors; for signed-in users an
   // unreachable/failing API yields "error" with empty data — never fake data.
   source: "live" | "demo" | "error";
@@ -111,8 +116,11 @@ export type SessionUsage = {
   turnCount: number; // real API calls; 0 = row predates call tracking
   endedAt: string;
   source: string; // "claude_code_hook" (default) | "desktop_mcp" (#82)
+  subagentTokens: number; // part of totalTokens used by subagents (#344)
+  oldEstimate: boolean; // counted by a CLI before #344, not imported again
 };
 
 // Detail = list shape + the per-turn series for the Cost Anatomy chart (#152).
-// Each entry is [input, cacheRead, cacheCreation, output] for one API call.
-export type SessionDetail = SessionUsage & { turnUsage: number[][] };
+// Each entry is [input, cacheRead, cacheCreation, output] for one API call of the
+// main thread; subagentUsage is the same four for all subagents together.
+export type SessionDetail = SessionUsage & { turnUsage: number[][]; subagentUsage: number[] };

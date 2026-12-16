@@ -2,9 +2,10 @@ import Link from "next/link";
 import TopRail from "@/components/TopRail";
 import HookBreakdown from "@/components/HookBreakdown";
 import CostAnatomy from "@/components/CostAnatomy";
+import OldEstimateBadge from "@/components/OldEstimateBadge";
 import RevealOnView from "@/components/RevealOnView";
 import { fetchSession } from "@/lib/data";
-import { fmtTokens, relativeTime } from "@/lib/format";
+import { fmtShare, fmtTokens, relativeTime } from "@/lib/format";
 import type { HookOverhead } from "@/lib/types";
 import { PAGE_MAIN } from "@/lib/ui";
 import { verifiedAccessToken } from "@/lib/auth";
@@ -44,6 +45,7 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
   // Cost Anatomy (#152) needs per-turn data — rows from older CLI versions
   // (turnCount 0) fall back to the pre-anatomy view.
   const hasAnatomy = s.turnCount > 0;
+  const [subInput, subCacheRead, subCacheCreation, subOutput] = s.subagentUsage;
   // MCP servers: union of "loaded" (log dirs) and "called" (transcript) (#153).
   const mcpNames = Array.from(new Set([...s.mcpServers, ...Object.keys(s.mcpCalls)])).sort();
 
@@ -62,6 +64,7 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
               <span className="font-mono text-[12px] text-faint">session</span>
               {s.model && <span className="text-[11px] text-faint">{s.model}</span>}
               <span className="text-[11px] text-faint">· {relativeTime(s.endedAt)}</span>
+              {s.oldEstimate && <OldEstimateBadge />}
             </div>
 
             <div className="flex flex-col lg:flex-row lg:items-end gap-x-12 gap-y-6">
@@ -86,6 +89,12 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
                   label="hook overhead"
                   value={`~${overheadPct}% · ${fmtTokens(s.hookOverheadTokens)}`}
                 />
+                {s.subagentTokens > 0 && (
+                  <Annotation
+                    label="subagents"
+                    value={`${fmtShare(s.subagentTokens, s.totalTokens)} · ${fmtTokens(s.subagentTokens)}`}
+                  />
+                )}
                 <Annotation label="plugins / hooks" value={`${hooks.length}`} />
               </ul>
             </div>
@@ -97,17 +106,18 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
               <div className="flex items-baseline justify-between mb-4">
                 <h2 className="text-[10px] uppercase tracking-label text-muted">cost anatomy</h2>
                 <span className="text-[10px] tracking-label text-faint">
-                  measured per API call · what to shrink
+                  {s.subagentTokens > 0 ? "main thread, without subagents" : "measured per API call"} ·
+                  what to shrink
                 </span>
               </div>
               <CostAnatomy
                 turnUsage={s.turnUsage}
                 baselineTokens={s.baselineTokens}
                 turnCount={s.turnCount}
-                inputTokens={s.inputTokens}
-                outputTokens={s.outputTokens}
-                cacheReadTokens={s.cacheReadTokens}
-                cacheCreationTokens={s.cacheCreationTokens}
+                inputTokens={s.inputTokens - subInput}
+                outputTokens={s.outputTokens - subOutput}
+                cacheReadTokens={s.cacheReadTokens - subCacheRead}
+                cacheCreationTokens={s.cacheCreationTokens - subCacheCreation}
               />
             </section>
           )}

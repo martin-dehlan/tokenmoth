@@ -254,7 +254,21 @@ type ApiModel = {
   output_tokens: number;
   cache_read_tokens: number;
   cache_creation_tokens: number;
+  price_listed?: boolean; // missing from an API before #344
 };
+
+function normalizeModel(m: ApiModel): ModelUsage {
+  return {
+    model: m.model,
+    sessions: m.sessions,
+    totalTokens: m.total_tokens,
+    inputTokens: m.input_tokens,
+    outputTokens: m.output_tokens,
+    cacheReadTokens: m.cache_read_tokens,
+    cacheCreationTokens: m.cache_creation_tokens,
+    priceListed: m.price_listed ?? true,
+  };
+}
 
 export async function fetchModels(accessToken: string, since = "30d"): Promise<ModelUsage[]> {
   if (!accessToken) return [];
@@ -265,15 +279,7 @@ export async function fetchModels(accessToken: string, since = "30d"): Promise<M
     });
     if (!res.ok) return [];
     const d = (await res.json()) as ApiModel[];
-    return d.map((m) => ({
-      model: m.model,
-      sessions: m.sessions,
-      totalTokens: m.total_tokens,
-      inputTokens: m.input_tokens,
-      outputTokens: m.output_tokens,
-      cacheReadTokens: m.cache_read_tokens,
-      cacheCreationTokens: m.cache_creation_tokens,
-    }));
+    return d.map(normalizeModel);
   } catch {
     return [];
   }
@@ -329,6 +335,10 @@ function demoDashboard(since: string, error: string): DashboardData {
       { server: "figma", sessionsLoaded: 14, sessionsCalled: 0, calls: 0 },
     ],
     avgBaselineTokens: 38_000,
+    subagentTokens: 0,
+    subagentCostUsd: 0,
+    oldEstimateSessions: 0,
+    pricesAsOf: null,
     source: "demo",
     error,
   };
@@ -346,6 +356,10 @@ function errorDashboard(error: string): DashboardData {
     overheadByHook: [],
     mcpUsage: [],
     avgBaselineTokens: 0,
+    subagentTokens: 0,
+    subagentCostUsd: 0,
+    oldEstimateSessions: 0,
+    pricesAsOf: null,
     source: "error",
     error,
   };
@@ -366,15 +380,7 @@ export async function fetchDashboard(accessToken: string, since = "30d", tz = "U
     return {
       repos: (d.repos as ApiRepo[]).map(normalize),
       series: (d.series as ApiSeriesPoint[]).map(normalizePoint),
-      models: (d.models as ApiModel[]).map((m) => ({
-        model: m.model,
-        sessions: m.sessions,
-        totalTokens: m.total_tokens,
-        inputTokens: m.input_tokens,
-        outputTokens: m.output_tokens,
-        cacheReadTokens: m.cache_read_tokens,
-        cacheCreationTokens: m.cache_creation_tokens,
-      })),
+      models: (d.models as ApiModel[]).map(normalizeModel),
       trends: t
         ? {
             currentTokens: t.current_tokens,
@@ -406,6 +412,10 @@ export async function fetchDashboard(accessToken: string, since = "30d", tz = "U
           )
         : [],
       avgBaselineTokens: typeof d.avg_baseline_tokens === "number" ? d.avg_baseline_tokens : 0,
+      subagentTokens: d.subagent_tokens ?? 0,
+      subagentCostUsd: d.subagent_cost_usd ?? 0,
+      oldEstimateSessions: d.old_estimate_sessions ?? 0,
+      pricesAsOf: d.prices_as_of ?? null,
       source: "live",
     };
   } catch (e) {
@@ -434,6 +444,8 @@ type ApiSession = {
   turn_count?: number;
   ended_at: string;
   source?: string;
+  subagent_tokens?: number;
+  old_estimate?: boolean;
 };
 
 function normalizeSession(s: ApiSession): SessionUsage {
@@ -454,6 +466,8 @@ function normalizeSession(s: ApiSession): SessionUsage {
     turnCount: s.turn_count ?? 0,
     endedAt: s.ended_at,
     source: s.source ?? "claude_code_hook",
+    subagentTokens: s.subagent_tokens ?? 0,
+    oldEstimate: s.old_estimate ?? false,
   };
 }
 
@@ -490,8 +504,8 @@ export async function fetchSession(
       cache: "no-store",
     });
     if (!res.ok) return null;
-    const s = (await res.json()) as ApiSession & { turn_usage?: number[][] };
-    return { ...normalizeSession(s), turnUsage: s.turn_usage ?? [] };
+    const s = (await res.json()) as ApiSession & { turn_usage?: number[][]; subagent_usage?: number[] };
+    return { ...normalizeSession(s), turnUsage: s.turn_usage ?? [], subagentUsage: s.subagent_usage ?? [0, 0, 0, 0] };
   } catch {
     return null;
   }
