@@ -13,7 +13,10 @@
 set local statement_timeout = 0;
 
 -- The update below writes values it computed from a snapshot. Without the lock, a report that
--- arrives meanwhile would get its names and counts overwritten with the older ones. Reads go on.
+-- arrives meanwhile would get its names and counts overwritten with the older ones. Reports wait
+-- for the lock and time out if it lasts over 5 seconds (about 1 ms per row).
+-- The lock needs a transaction. sqlx opens one; by hand, run the file with
+-- `psql -1 -v ON_ERROR_STOP=1 -f`, else the lock fails and the rest runs without it.
 lock table token_logs, repo_aliases, api_keys in share row exclusive mode;
 
 -- Rust's str::trim(): all Unicode white space.
