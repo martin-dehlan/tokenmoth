@@ -1448,9 +1448,10 @@ async fn usage_summary_returns_totals_only() {
         (a, 2, 2, Some("9.0.1")),
         (a, 20, 20, Some("9.0.0")),
         (b, 20, 20, Some("9.0.0")),
-        (c, 1, 90, None),  // a backfill: an old session received yesterday
-        (c, 90, 3, None),  // an old session that was resumed and reported again
-        (d, 40, 40, None), // not active any more
+        (c, 1, 90, None),    // a backfill: an old session received yesterday
+        (c, 90, 3, None),    // an old session that was resumed and reported again
+        (d, 40, 40, None),   // not active any more
+        (d, 40, -300, None), // a client clock in the future
     ] {
         sqlx::query(
             "insert into token_logs
@@ -1484,11 +1485,11 @@ async fn usage_summary_returns_totals_only() {
         usage_summary(&db.pool).await,
         serde_json::json!({
             "active_accounts_7d": 2, "active_accounts_30d": 3,
-            "sessions_7d": 4, "sessions_30d": 6, "sessions_total": 7,
+            "sessions_7d": 3, "sessions_30d": 5, "sessions_total": 8,
             "cli_versions_30d": [
                 { "version": "9.0.0", "accounts": 2, "sessions": 2 },
                 { "version": "9.0.1", "accounts": 1, "sessions": 2 },
-                { "version": "unknown", "accounts": 1, "sessions": 2 },
+                { "version": "unknown", "accounts": 1, "sessions": 1 },
             ],
             "accounts_with_budget": 1, "accounts_with_repo_groups": 1,
         })
@@ -1506,7 +1507,8 @@ async fn usage_summary_is_refused_for_anon_and_signed_in_roles() {
     };
     const ROLES: [&str; 3] = ["anon", "authenticated", "service_role"];
     for role in ROLES {
-        // Roles are per server and other tests run in parallel: create once, keep.
+        // Roles are per server and other tests run in parallel: create once, keep. On a
+        // reused server later runs migrate with these roles present; CI starts a fresh one.
         sqlx::query(AssertSqlSafe(format!(
             "do $$ begin create role {role} nologin;
              exception when duplicate_object or unique_violation then null; end $$"
@@ -1591,6 +1593,7 @@ async fn ingest_stores_a_well_formed_cli_version_and_nulls_the_rest() {
         (serde_json::json!("/Users/moth/x"), None),
         (serde_json::json!("9.0.1-beta"), None),
         (serde_json::json!("9.0.10000"), None),
+        (serde_json::json!(9), None),
     ] {
         let sid = uuid::Uuid::new_v4().to_string();
         let body = serde_json::json!({

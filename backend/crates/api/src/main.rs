@@ -279,7 +279,7 @@ struct Telemetry {
     /// Version of the CLI that sent this, `x.y.z` (#345). Omitted by every CLI so
     /// far; another shape is stored as null, never refused.
     #[serde(default)]
-    cli_version: Option<String>,
+    cli_version: Option<serde_json::Value>,
 }
 
 /// `x.y.z` with 1 to 4 digits each, the shape `token_logs.cli_version` accepts.
@@ -594,7 +594,12 @@ async fn ingest(
     .bind(sqlx::types::Json(&t.turn_usage))
     .bind(sqlx::types::Json(&t.model_usage))
     .bind(t.source.clone().unwrap_or_else(|| "claude_code_hook".to_string()))
-    .bind(t.cli_version.as_deref().filter(|v| is_cli_version(v)))
+    .bind(
+        t.cli_version
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .filter(|v| is_cli_version(v)),
+    )
     .execute(&st.db)
     .await
     .map_err(internal)?;

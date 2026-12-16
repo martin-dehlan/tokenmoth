@@ -8,18 +8,21 @@ alter table token_logs add column if not exists cli_version text
   constraint token_logs_cli_version_shape
   check (cli_version ~ '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$');
 
--- "Sent data" is the later of created_at (first received, so a backfill of old sessions counts
--- when it arrives) and ended_at (a live report that fires again moves it to now).
+-- Accounts count by when they sent data: the later of created_at (first received, so a backfill
+-- of old sessions counts when it arrives) and ended_at (a live report that fires again moves it
+-- to now). Sessions count by ended_at, so a backfill does not look like new use. ended_at comes
+-- from the client on a backfill: one in the future (a wrong clock) counts in neither window.
 -- The counts are integers because the edge function returns a bigint as a JSON string.
 create or replace view ops.usage_summary as
 with logs as (
-  select user_id, cli_version, greatest(created_at, ended_at) as sent_at
-  from public.token_logs
+  select user_id, cli_version, past_end as ended_at, greatest(created_at, past_end) as sent_at
+  from public.token_logs,
+       lateral (select case when ended_at <= now() then ended_at end as past_end) e
 ),
 versions as (
   select coalesce(cli_version, 'unknown') as version,
          count(distinct user_id) as accounts, -- an account that updated counts once per version
-         count(*) as sessions
+         count(*) filter (where ended_at >= now() - interval '30 days') as sessions
   from logs
   where sent_at >= now() - interval '30 days'
   group by 1
@@ -29,8 +32,8 @@ select
     as active_accounts_7d,
   (select count(distinct user_id)::integer from logs where sent_at >= now() - interval '30 days')
     as active_accounts_30d,
-  (select count(*)::integer from logs where sent_at >= now() - interval '7 days') as sessions_7d,
-  (select count(*)::integer from logs where sent_at >= now() - interval '30 days') as sessions_30d,
+  (select count(*)::integer from logs where ended_at >= now() - interval '7 days') as sessions_7d,
+  (select count(*)::integer from logs where ended_at >= now() - interval '30 days') as sessions_30d,
   (select count(*)::integer from logs) as sessions_total,
   (select coalesce(jsonb_agg(jsonb_build_object(
             'version', version, 'accounts', accounts, 'sessions', sessions)

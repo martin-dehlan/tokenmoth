@@ -97,7 +97,11 @@ data and sessions in the last 7 and 30 days, all sessions, accounts and sessions
 version in the last 30 days, accounts with a budget and with repo groups. Two limits: a
 session whose CLI did not send its version counts as `unknown`, and a budget of exactly 50
 is the column default, so it is not counted. The numbers never go into an issue, PR or
-commit (public repo).
+commit (public repo). Accounts count on the day they send, sessions on the day they ended, so
+a backfill of old sessions raises the active accounts and not the recent sessions.
+
+After a change to `VIEWS` or `CHECKS` in the function, deploy the API first (it runs the
+migration), then the function (step 2 below, the `functions deploy` line).
 
 Set up once, and again when moving projects:
 
