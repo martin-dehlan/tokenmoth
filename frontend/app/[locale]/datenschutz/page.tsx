@@ -21,31 +21,38 @@ function Op({ value }: { value: string }) {
   return <>{value}</>;
 }
 
+const RECIPIENTS: Record<Locale, string> = {
+  en: "Recipients and processors",
+  de: "Empfänger und Auftragsverarbeiter",
+};
+
 function SubprocessorTable({ locale }: { locale: Locale }) {
   const h =
     locale === "de"
       ? ["Dienst", "Zweck", "Region", "Transfer"]
       : ["Service", "Purpose", "Region", "Transfer"];
   return (
-    <table>
-      <thead>
-        <tr>
-          {h.map((x) => (
-            <th key={x}>{x}</th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {subprocessors.map((s) => (
-          <tr key={s.name}>
-            <td>{s.name}</td>
-            <td>{s.purpose}</td>
-            <td>{s.region}</td>
-            <td>{s.transfer}</td>
+    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={RECIPIENTS[locale]}>
+      <table>
+        <thead>
+          <tr>
+            {h.map((x) => (
+              <th key={x}>{x}</th>
+            ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {subprocessors.map((s) => (
+            <tr key={s.name}>
+              <td>{s.name}</td>
+              <td>{s.purpose[locale]}</td>
+              <td>{s.region[locale]}</td>
+              <td>{s.transfer[locale]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -72,9 +79,53 @@ function En() {
       </p>
       <h3>b) Usage / telemetry data</h3>
       <p>
-        TokenMoth records metrics about your Claude Code usage: token counts, estimated cost, model
-        names, repository names, session metadata, plugin/hook overhead and the version of the
-        TokenMoth CLI. The locally installed hook sends these via an API key to our API.{" "}
+        TokenMoth records metrics about your use of Claude Code. If you set up our tool in Claude
+        Desktop, it also records metrics about your use of Claude Desktop. The TokenMoth CLI on your computer sends them to our API with your API key.
+        It does so in three ways:
+      </p>
+      <ul>
+        <li>
+          The locally installed hook sends a summary of each Claude Code session. It updates the
+          summary after each reply and when the session ends.
+        </li>
+        <li>
+          The command <code>tokenmoth backfill</code> sends the same summary for earlier Claude Code
+          sessions when you run it.
+        </li>
+        <li>
+          The Claude Desktop tool (the MCP server <code>tokenmoth mcp</code>) sends a shorter summary
+          when Claude calls it in a session.
+        </li>
+      </ul>
+      <p>The summary of a Claude Code session contains:</p>
+      <ul>
+        <li>the session ID</li>
+        <li>the name of the repository or, outside a Git repository, of the folder</li>
+        <li>the names of the models used</li>
+        <li>
+          token counts in total and per turn, and per model split by subagent use, fast mode, prompt
+          size and cache type
+        </li>
+        <li>the number of turns and the size of the first request</li>
+        <li>the names of hooks and plugins, with their estimated token overhead</li>
+        <li>
+          the names of the MCP servers Claude Code has loaded in the project, even if the session did
+          not use them, and the number of calls per server
+        </li>
+        <li>the version of the TokenMoth CLI and of its counting method</li>
+        <li>for earlier sessions, the time they ended (otherwise our server records the time)</li>
+      </ul>
+      <p>
+        The Claude Desktop tool sends the session ID, token counts in total, the model name, the
+        project or folder name if Claude gives one, a fixed label for Claude Desktop and the CLI
+        version. Our server records the time.
+      </p>
+      <p>
+        Our server calculates the estimated cost of every session from this data. If you merge repositories
+        into a group, in the dashboard or with <code>tokenmoth group</code>, we also store the
+        group&apos;s name and its repositories.
+      </p>
+      <p>
         <strong>Transcripts/source code are not transmitted.</strong> Legal basis: performance of a
         contract (Art. 6(1)(b) GDPR). For the CLI version it is our legitimate interest in seeing
         which versions are in use (Art. 6(1)(f) GDPR); you can object to this (section 6).
@@ -189,10 +240,56 @@ function De() {
       </p>
       <h3>b) Nutzungs-/Telemetriedaten</h3>
       <p>
-        TokenMoth erfasst Kennzahlen zu deiner Claude-Code-Nutzung: Token-Anzahl, geschätzte Kosten,
-        Modellnamen, Repository-Namen, Session-Metadaten, Plugin-/Hook-Overhead und die Version der
-        TokenMoth-CLI. Diese Daten sendet der lokal installierte Hook über einen API-Schlüssel an
-        unsere API.{" "}
+        TokenMoth erfasst Kennzahlen zu deiner Nutzung von Claude Code. Wenn du unser Tool in Claude
+        Desktop einrichtest, erfasst es auch Kennzahlen zu deiner Nutzung von Claude Desktop. Die TokenMoth-CLI auf deinem Computer sendet sie mit deinem
+        API-Schlüssel an unsere API. Das geschieht auf drei Wegen:
+      </p>
+      <ul>
+        <li>
+          Der lokal installierte Hook sendet eine Zusammenfassung jeder Claude-Code-Session. Er
+          aktualisiert sie nach jeder Antwort und am Ende der Session.
+        </li>
+        <li>
+          Der Befehl <code>tokenmoth backfill</code> sendet die gleiche Zusammenfassung für frühere
+          Claude-Code-Sessions, wenn du ihn ausführst.
+        </li>
+        <li>
+          Das Tool für Claude Desktop (der MCP-Server <code>tokenmoth mcp</code>) sendet eine kürzere
+          Zusammenfassung, wenn Claude es in einer Session aufruft.
+        </li>
+      </ul>
+      <p>Die Zusammenfassung einer Claude-Code-Session enthält:</p>
+      <ul>
+        <li>die Session-ID</li>
+        <li>den Namen des Repositorys oder, außerhalb eines Git-Repositorys, des Ordners</li>
+        <li>die Namen der verwendeten Modelle</li>
+        <li>
+          Token-Anzahlen insgesamt und pro Turn sowie pro Modell, dort aufgeteilt nach
+          Subagent-Nutzung, Fast Mode, Prompt-Größe und Cache-Art
+        </li>
+        <li>die Anzahl der Turns und die Größe der ersten Anfrage</li>
+        <li>die Namen von Hooks und Plugins mit ihrem geschätzten Token-Overhead</li>
+        <li>
+          die Namen der MCP-Server, die Claude Code im Projekt geladen hat, auch wenn die Session sie
+          nicht genutzt hat, und die Anzahl der Aufrufe je Server
+        </li>
+        <li>die Version der TokenMoth-CLI und ihrer Zählweise</li>
+        <li>
+          bei früheren Sessions den Zeitpunkt, an dem sie endeten (sonst hält unser Server den
+          Zeitpunkt fest)
+        </li>
+      </ul>
+      <p>
+        Das Tool für Claude Desktop sendet die Session-ID, Token-Anzahlen insgesamt, den Modellnamen,
+        den Projekt- oder Ordnernamen, falls Claude einen angibt, eine feste Kennzeichnung für Claude
+        Desktop und die CLI-Version. Den Zeitpunkt hält unser Server fest.
+      </p>
+      <p>
+        Die geschätzten Kosten jeder Session berechnet unser Server aus diesen Daten. Fasst du
+        Repositories zu einer Gruppe zusammen, im Dashboard oder mit{" "}
+        <code>tokenmoth group</code>, speichern wir auch den Namen der Gruppe und ihre Repositories.
+      </p>
+      <p>
         <strong>Transcripts/Quellcode-Inhalte werden nicht übertragen.</strong> Rechtsgrundlage:
         Vertragserfüllung (Art. 6 Abs. 1 lit. b DSGVO). Für die CLI-Version ist es unser
         berechtigtes Interesse zu sehen, welche Versionen im Einsatz sind (Art. 6 Abs. 1 lit. f

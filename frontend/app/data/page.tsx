@@ -11,22 +11,23 @@ export const metadata: Metadata = {
 
 // Single source of truth for this page: telemetry_body() and, for Claude Desktop,
 // desktop_telemetry_body() in backend/crates/cli/src/main.rs. If a field is added
-// there, add it here.
+// there, add it here and to both languages of app/[locale]/datenschutz/page.tsx.
 const SENT: { field: string; note: string }[] = [
   { field: "session id", note: "random id of the session, used to de-duplicate. In Claude Desktop, an id Claude picks" },
   { field: "repo name", note: "basename only, e.g. \"tokenmoth\", never the absolute path. Outside a git repo, the folder's name. Claude Desktop sessions send \"Claude Desktop\" and, if Claude names one, the project" },
   { field: "model names", note: "which Claude models the session used" },
   { field: "token counts", note: "input, output, cache read and cache creation, as plain integers" },
   { field: "hook overhead", note: "total + per-hook token cost; includes hook/plugin names" },
-  { field: "MCP servers", note: "server names + call counts; no arguments, no results" },
-  { field: "turn series", note: "token counts per turn (downsampled), for the session chart" },
+  { field: "MCP servers", note: "names of the servers loaded in the project, used or not, + call counts; no arguments, no results" },
+  { field: "turn series", note: "token counts per turn (downsampled), the number of turns and the size of the first request, for the session chart" },
   {
     field: "usage split",
     note: "the token counts per model, split by main thread or subagent, fast mode, prompts over 100k tokens and cache lifetime",
   },
   { field: "counting version", note: "a number for how the CLI counted, so old estimates can be told apart" },
-  { field: "end time", note: "when the session ended" },
+  { field: "end time", note: "sent by tokenmoth backfill for earlier sessions. For a live report our server records the time" },
   { field: "CLI version", note: "version of the TokenMoth CLI, e.g. \"0.1.9\", to see which versions are in use" },
+  { field: "repo groups", note: "not part of the summary: only when you run tokenmoth group, the group's name and the repo names in it" },
   { field: "source", note: "Claude Desktop sessions only: the fixed value \"desktop_mcp\"" },
 ];
 
