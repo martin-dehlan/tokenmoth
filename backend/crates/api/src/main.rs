@@ -603,17 +603,22 @@ async fn ingest(
     posthog_capture(
         user_id.to_string(),
         "session_tracked",
-        // No repo name: it never goes to analytics (owner decision on #230).
-        serde_json::json!({
-            "model": t.model,
-            "input_tokens": t.input_tokens,
-            "output_tokens": t.output_tokens,
-            "cache_read_input_tokens": t.cache_read_input_tokens,
-            "cache_creation_input_tokens": t.cache_creation_input_tokens,
-        }),
+        session_tracked_props(&t),
     );
 
     Ok(StatusCode::ACCEPTED)
+}
+
+/// What `session_tracked` sends to PostHog. No repo name: it never goes to
+/// analytics (owner decision on #230).
+fn session_tracked_props(t: &Telemetry) -> serde_json::Value {
+    serde_json::json!({
+        "model": t.model,
+        "input_tokens": t.input_tokens,
+        "output_tokens": t.output_tokens,
+        "cache_read_input_tokens": t.cache_read_input_tokens,
+        "cache_creation_input_tokens": t.cache_creation_input_tokens,
+    })
 }
 
 /// Fire-and-forget PostHog event capture (#26). No-op unless POSTHOG_KEY is set;
@@ -2746,6 +2751,32 @@ mod db_tests;
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn session_tracked_sends_no_repo_name() {
+        let t: Telemetry = serde_json::from_value(serde_json::json!({
+            "session_id": "s1",
+            "project_path": "client-x",
+            "repo": "client-x",
+            "model": "claude-opus-5-5",
+            "input_tokens": 1,
+        }))
+        .unwrap();
+        let props = session_tracked_props(&t);
+        let mut keys: Vec<_> = props.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "input_tokens",
+                "model",
+                "output_tokens",
+            ]
+        );
+        assert!(!props.to_string().contains("client-x"));
+    }
 
     fn suggest(repos: &[(&str, i64)], aliases: &[(&str, &str)]) -> Vec<(String, Vec<String>)> {
         let repos = repos

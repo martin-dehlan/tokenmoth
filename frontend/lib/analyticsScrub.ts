@@ -2,12 +2,11 @@
 // them (/repo/<name>), and posthog-js copies the address into many properties of
 // every event, so the whole event is rewritten just before it is sent.
 
-// Also matches the encoded form in /login?next=%2Frepo%2F<name>. A name ends at
-// the next delimiter of its own encoding: an encoded path ends at %3F (?), %26 (&)
-// or %23 (#), a plain one at ? & # or whitespace. `%2F` inside a plain path stays
-// part of the name (/repo/a%2Fb).
-const PLAIN = /\/repo\/[^/?&#\s"'<>]+/gi;
-const ENCODED = /%2Frepo%2F(?:(?!%2F|%3F|%26|%23)[^/?&#\s"'<>])+/gi;
+// Everything after /repo/ goes, up to the query or hash: a name may hold ' & or a
+// typed slash, and cutting too much is safe while cutting too little leaks.
+const PLAIN = /\/repo\/[^?#\s]+/gi;
+// The encoded form, as in /login?next=%2Frepo%2F<name>%3Fsince%3D7d.
+const ENCODED = /%2Frepo%2F(?:(?!%3F|%23)[^&?#\s])+/gi;
 
 export function scrubRepoNames<T>(value: T): T {
   if (typeof value === "string") {
@@ -21,3 +20,22 @@ export function scrubRepoNames<T>(value: T): T {
   }
   return value;
 }
+
+// PostHog options that keep repo names out. `before_send` sees every event. The
+// automatic captures read link texts, labels, pixels or error messages, and flag
+// requests skip `before_send`, so they are off here whatever the PostHog project
+// settings say. The app sends its own named events.
+export const privacyOptions = {
+  before_send: scrubRepoNames,
+  autocapture: false,
+  rageclick: false,
+  capture_dead_clicks: false,
+  capture_heatmaps: false,
+  capture_exceptions: false,
+  capture_performance: false,
+  disable_session_recording: true,
+  disable_surveys: true,
+  disable_product_tours: true,
+  disable_conversations: true,
+  advanced_disable_flags: true,
+} as const;
