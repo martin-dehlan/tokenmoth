@@ -94,9 +94,31 @@ function En() {
       </p>
       <h2>3. Cookies & local storage</h2>
       <p>
-        Technically necessary cookies (e.g. to keep your Supabase login session) are set on the basis
-        of § 25(2) TDDDG without consent. Your cookie/analytics choice is stored locally in your
-        browser. Optional analytics cookies are only set after your consent.
+        Technically necessary cookies are set on the basis of § 25(2) TDDDG without consent. They
+        handle your sign-in, keep your Supabase login session and, on the dashboard, remember your
+        time zone for one year, so our server can show charts in your local time. Optional analytics cookies and similar
+        entries in local and session storage (PostHog, and a note in this tab of which budget warning
+        was already counted) are only set after your consent.
+      </p>
+      <p>
+        We also store these settings locally in your browser (local storage), each only once you make
+        the choice, on the same basis (§ 25(2) TDDDG). The entries are not sent to us:
+      </p>
+      <ul>
+        <li>your cookie/analytics choice (<code>tm_consent_v1</code>)</li>
+        <li>light or dark theme (<code>theme</code>)</li>
+        <li>
+          the Claude plan you pick in settings, with its name and price (<code>tm_plan</code>)
+        </li>
+        <li>
+          merge suggestions you dismissed, with the names of the repositories concerned (
+          <code>tm_dismissed_merges</code>)
+        </li>
+      </ul>
+      <p>
+        These entries stay until you clear the site data in your browser. Choosing
+        &ldquo;None&rdquo; as your plan also removes the plan. If you delete your account, the
+        dismissed merge suggestions are also removed from the browser you use to do so.
       </p>
 
       <h2>4. Recipients / processors</h2>
@@ -190,10 +212,37 @@ function De() {
       </p>
       <h2>3. Cookies & lokale Speicherung</h2>
       <p>
-        Technisch notwendige Cookies (z. B. zur Aufrechterhaltung deiner Login-Sitzung über
-        Supabase) setzen wir auf Grundlage von § 25 Abs. 2 TDDDG ohne Einwilligung. Deine
-        Cookie-/Analytics-Entscheidung speichern wir lokal in deinem Browser. Optionale
-        Analytics-Cookies werden erst nach deiner Einwilligung gesetzt.
+        Technisch notwendige Cookies setzen wir auf Grundlage von § 25 Abs. 2 TDDDG ohne
+        Einwilligung. Sie ermöglichen die Anmeldung, halten deine Login-Sitzung über Supabase aufrecht
+        und merken sich im
+        Dashboard für ein Jahr deine Zeitzone, damit unser Server Diagramme in deiner Ortszeit
+        zeigen kann. Optionale Analytics-Cookies und ähnliche Einträge im Local und Session Storage
+        (PostHog sowie ein Vermerk in diesem Tab, welche Budget-Warnung schon gezählt wurde) werden
+        erst nach deiner Einwilligung gesetzt.
+      </p>
+      <p>
+        Außerdem speichern wir diese Einstellungen lokal in deinem Browser (Local Storage), jeweils
+        erst, wenn du die Auswahl triffst, auf derselben Grundlage (§ 25 Abs. 2 TDDDG). Die
+        Einträge werden nicht an uns übertragen:
+      </p>
+      <ul>
+        <li>
+          deine Cookie-/Analytics-Entscheidung (<code>tm_consent_v1</code>)
+        </li>
+        <li>helles oder dunkles Design (<code>theme</code>)</li>
+        <li>
+          der Claude-Tarif, den du in den Einstellungen wählst, mit Name und Preis (
+          <code>tm_plan</code>)
+        </li>
+        <li>
+          Vorschläge zum Zusammenführen, die du ausgeblendet hast, mit den Namen der betroffenen
+          Repositories (<code>tm_dismissed_merges</code>)
+        </li>
+      </ul>
+      <p>
+        Diese Einträge bleiben, bis du die Websitedaten in deinem Browser löschst. Wählst du als
+        Tarif &bdquo;None&ldquo;, wird auch der Tarif entfernt. Löschst du dein Konto, werden die ausgeblendeten Vorschläge auch aus dem Browser entfernt, in dem du das
+        tust.
       </p>
 
       <h2>4. Empfänger / Auftragsverarbeiter</h2>

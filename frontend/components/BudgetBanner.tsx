@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import posthog from "posthog-js";
 import Link from "next/link";
+import { readConsent } from "@/lib/consent";
 import { fmtUsd } from "@/lib/format";
 import type { Budget } from "@/lib/types";
 import { publicEnv } from "@/lib/env.public";
@@ -19,7 +20,8 @@ export default function BudgetBanner({ budget }: { budget: Budget }) {
   const level = pct >= 100 ? "over" : pct >= 80 ? "warn" : null;
 
   useEffect(() => {
-    if (!level) return;
+    // The flag serves analytics only, so it needs the same consent.
+    if (!level || !PH || readConsent() !== "granted") return;
     const month = new Date().toISOString().slice(0, 7);
     const flag = `tm_budget_alert_${month}_${level}`;
     try {
@@ -28,14 +30,12 @@ export default function BudgetBanner({ budget }: { budget: Budget }) {
     } catch {
       /* storage unavailable — fall through and still emit once per mount */
     }
-    if (PH) {
-      posthog.capture("budget_threshold_crossed", {
-        level,
-        pct,
-        spend_usd: spendUsd,
-        budget_usd: budgetUsd,
-      });
-    }
+    posthog.capture("budget_threshold_crossed", {
+      level,
+      pct,
+      spend_usd: spendUsd,
+      budget_usd: budgetUsd,
+    });
   }, [level, pct, spendUsd, budgetUsd]);
 
   // No budget configured — nothing to show.

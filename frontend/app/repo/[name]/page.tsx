@@ -10,6 +10,7 @@ import { fmtTokens, fmtChartLabel, padSeriesToWindow, distinctDays } from "@/lib
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
 import { verifiedAccessToken } from "@/lib/auth";
 import { getTimezone } from "@/lib/tz";
+import TimezoneCookie from "@/components/TimezoneCookie";
 
 export const dynamic = "force-dynamic";
 
@@ -65,6 +66,7 @@ export default async function RepoDetail(
 
   return (
     <>
+      <TimezoneCookie />
       <TopRail active="models" since={since} />
 
       <main className={PAGE_MAIN}>
