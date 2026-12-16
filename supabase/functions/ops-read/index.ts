@@ -1,9 +1,10 @@
 // Read-only ops views and checks by name for sessions. The caller sends a name, never SQL.
 // Set up and guards: skills supabase-app-backend, references/readonly-queries.md.
-// Checks: backend/migrations/0017_deletion_check.sql. Caller: scripts/ops_read.sh.
+// Checks: backend/migrations/0017_deletion_check.sql. Views: 0018_usage_summary.sql.
+// Caller: scripts/ops_read.sh.
 import postgres from "https://deno.land/x/postgresjs@v3.4.5/mod.js";
 
-const VIEWS = new Set<string>(); // one name per view in the ops schema; none yet
+const VIEWS = new Set(["usage_summary"]); // one name per view in the ops schema
 // One entry per check function in ops: its name and the shape of its argument.
 const CHECKS = new Map([
   ["account_exists", /^[0-9a-f]{64}$/], // sha256 of the trimmed, lower-case e-mail
