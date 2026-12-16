@@ -19,8 +19,12 @@ export default function OldEstimateNotice({ sessions }: { sessions: number }) {
       </p>
       <details className="mt-2">
         <summary className="cursor-pointer text-ink">Count again from your transcripts</summary>
+        <p className="mt-3">
+          This updates the CLI and its hooks, then imports your history again. When it asks for a
+          key, press Enter to keep the saved one.
+        </p>
         <div className="mt-3">
-          <BackfillCommand apiUrl={publicEnv.apiUrl} />
+          <BackfillCommand apiUrl={publicEnv.apiUrl} updateFirst />
         </div>
         <p className="mt-3 text-faint">
           Each session is replaced, never added twice. Sessions whose transcript is no longer on

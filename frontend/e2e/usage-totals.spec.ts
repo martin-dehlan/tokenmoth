@@ -79,7 +79,7 @@ test("T2 · the dashboard shows the subagents' share, the notice and the price n
   // The seeded sessions have no counting version either.
   await expect(notice).toContainText(/^\d+ sessions are old estimates\./);
   await notice.getByText("Count again from your transcripts").click();
-  await expect(notice).toContainText("backfill --api-url");
+  await expect(notice).toContainText(/setup --api-url \S+ && .* backfill --api-url/);
   await expect(page.locator("li").filter({ hasText: /^subagents/ })).toContainText(/% · \$/);
   await expect(page.getByText(/Not on the list: claude-sonnet-9\b/)).toBeVisible();
   await shot(page, "dashboard.png");

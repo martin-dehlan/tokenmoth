@@ -64,7 +64,7 @@ export default function ModelBreakdown({
             <>
               {" "}
               Not on the list: <span className="font-mono">{unlisted.join(", ")}</span>. Priced like
-              the newest listed model of the same family, or the newest Opus.
+              a listed model of the same family, or the newest Opus.
             </>
           )}
         </p>

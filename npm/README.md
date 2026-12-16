@@ -28,8 +28,14 @@ tokenmoth backfill --api-url https://api.tokenmoth.com
 ```
 
 Versions up to 0.1.9 counted some responses more than once and left subagents out.
-After updating, run the same command once: it reads your whole history again and
-replaces each session. Sessions whose transcript is gone stay marked as an old
+Update the hooks first, then import once more (Enter keeps your saved key):
+
+```bash
+npx -y tokenmoth@latest setup --api-url https://api.tokenmoth.com
+npx -y tokenmoth@latest backfill --api-url https://api.tokenmoth.com
+```
+
+This reads your whole history again and replaces each session. Sessions whose transcript is gone stay marked as an old
 estimate in the dashboard.
 
 ### Claude Desktop (MCP server)
