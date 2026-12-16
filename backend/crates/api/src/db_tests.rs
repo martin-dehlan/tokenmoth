@@ -2101,3 +2101,327 @@ async fn buckets_that_contradict_the_totals_are_rejected() {
     }
     db.drop_db().await;
 }
+
+// ---- #352: migration 0020 reduces the paths in rows stored before #351 ------
+
+const MIGRATION_0020: &str = include_str!("../../../migrations/0020_reduce_stored_paths.sql");
+
+/// Every table the migration writes to, as text, in a fixed order.
+async fn stored_rows(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "select r from (
+           select to_jsonb(t)::text as r from token_logs t
+           union all select to_jsonb(a)::text from repo_aliases a
+           union all select to_jsonb(k)::text from api_keys k) x
+         order by r collate \"C\"",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A row as an API before #351 stored it: every text exactly as it was sent.
+async fn insert_raw_row(pool: &PgPool, user: uuid::Uuid, session: &str, repo: &str, raw: &str) {
+    let name = clean_name(raw);
+    sqlx::query(
+        "insert into token_logs (user_id, session_id, repo, project_path, model, source,
+                                 mcp_servers, mcp_calls, model_usage, hook_overhead_breakdown,
+                                 input_tokens, turn_count)
+         values ($1, $2, $3, $4, $4, $4, $5, $6, $7, $8, 9, 1)",
+    )
+    .bind(user)
+    .bind(session)
+    .bind(repo)
+    .bind(raw)
+    .bind(serde_json::json!([raw, "other"]))
+    .bind(serde_json::json!({ raw: 1, "other": 4 }))
+    .bind(serde_json::json!({ raw: [1, 2, 3, 4], "other": [5, 6, 7, 8] }))
+    .bind(serde_json::json!({ raw: 5, "other": 1, "text": raw, "half": 0.5 }))
+    .execute(pool)
+    .await
+    .unwrap();
+    if name != raw {
+        // The reduced name is there already, so its counts have to be merged.
+        sqlx::query(
+            "update token_logs set
+               mcp_calls = mcp_calls || jsonb_build_object($2::text, 2),
+               model_usage = model_usage || jsonb_build_object($2::text, '[10, 20, 30, 40]'::jsonb),
+               hook_overhead_breakdown = hook_overhead_breakdown || jsonb_build_object($2::text, 7)
+             where session_id = $1",
+        )
+        .bind(session)
+        .bind(&name)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn migration_0020_reduces_stored_rows_like_ingest_and_runs_twice() {
+    let Some(db) = empty_db().await else { return };
+    migrate_up_to(&db.pool, 19).await;
+    let user = insert_user(&db.pool, "paths@test.local").await;
+
+    // Compared with the Rust functions below, so the two cannot drift apart.
+    let values = [
+        "/Users/moth/secret-client/app",
+        "/home/moth/secret-client/app/",
+        "C:\\Users\\moth\\secret-client\\app",
+        "D:\\",
+        "D:",
+        "/",
+        "~/secret-client/app",
+        "file:///Users/moth/secret-client/app",
+        "/Users/moth",
+        "/Users//moth",
+        " /Users/moth ",
+        "\u{a0}/Users/moth\u{2003}",
+        "C:\\Users\\moth",
+        "/mnt/c/Users/moth",
+        "\\\\wsl$\\Ubuntu\\home\\moth",
+        "/Volumes/Old Disk/Users/moth",
+        "/srv/home/app",
+        "/x/~moth",
+        "~moth",
+        "-Users-moth-secret-client-app",
+        "/x/-mnt-c-Users-moth-secret-client-app",
+        "C--Users-moth-secret-client-app",
+        "\u{e9}--users-app",
+        "-dashed",
+        "anthropic/claude-x",
+        "claude-opus-5-5",
+        "SessionStart:startup",
+        "with space",
+        "m\u{f6}tte",
+        "100%_\"quoted\"",
+        "..",
+        "unknown",
+        "",
+    ];
+    for (i, raw) in values.iter().enumerate() {
+        insert_raw_row(&db.pool, user, &format!("s{i}"), "app", raw).await;
+    }
+    // A path as session id, twice with the same last segment.
+    for (i, id) in ["/Users/moth/a/log", "/Users/moth/b/log", "-Users-moth-log"]
+        .iter()
+        .enumerate()
+    {
+        insert_raw_row(&db.pool, user, id, &format!("by-id-{i}"), "plain").await;
+    }
+    // Run from the home directory: the repo name is the username.
+    insert_raw_row(&db.pool, user, "home", "moth", "/Users/moth").await;
+    // What a client that sent no breakdown left behind, and a count at the limit.
+    insert_raw_row(&db.pool, user, "null", "app", "plain").await;
+    sqlx::query(
+        "update token_logs set hook_overhead_breakdown = 'null', mcp_servers = 'null',
+                model_usage = '{\"m\": [1, null, 2.5, 4], \"n\": 5}',
+                mcp_calls = '{\"/a/x\": 9223372036854775807, \"x\": 1}' where session_id = 'null'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    for (repo, group) in [
+        ("kept", "group"),
+        ("client/app", "group"),
+        ("~moth", "group"),
+        ("one", "/Users/moth/secret-client/team"),
+        ("two", "/Users/moth"),
+        ("three", "work / laptop"),
+        // Two groups that would become one.
+        ("four", "/Users/moth/a/same"),
+        ("five", "/Users/moth/b/same"),
+        // The new name is a repo with sessions, a member of another group, its own member.
+        ("six", "/Users/moth/a/app"),
+        ("seven", "/Users/moth/a/kept"),
+        ("eight", "/Users/moth/a/eight"),
+        // The username, from the session that ran in the home directory.
+        ("moth", "private"),
+    ] {
+        alias(&db.pool, user, repo, group).await;
+    }
+    for (i, raw) in values.iter().chain(&["work / laptop"]).enumerate() {
+        sqlx::query("insert into api_keys (key_hash, key_prefix, user_id, label) values ($1, 'tm_', $2, $3)")
+            .bind(format!("h{i}"))
+            .bind(user)
+            .bind(raw)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("insert into api_keys (key_hash, key_prefix, user_id) values ('none', 'tm_', $1)")
+        .bind(user)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let count = "select count(*) from token_logs";
+    let before: i64 = sqlx::query_scalar(count).fetch_one(&db.pool).await.unwrap();
+
+    MIGRATOR.run(&db.pool).await.expect("0020 applies");
+
+    for (i, raw) in values.iter().enumerate() {
+        let row: serde_json::Value =
+            sqlx::query_scalar("select to_jsonb(t) from token_logs t where session_id = $1")
+                .bind(format!("s{i}"))
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let name = clean_name(raw);
+        let merged = name != *raw;
+        assert_eq!(row["repo"], "app", "{raw:?}");
+        assert_eq!(row["project_path"], clean_repo(raw), "{raw:?}");
+        assert_eq!(row["model"], name, "{raw:?}");
+        assert_eq!(row["source"], name, "{raw:?}");
+        assert_eq!(row["mcp_servers"], serde_json::json!([name, "other"]));
+        assert_eq!(
+            row["mcp_calls"],
+            serde_json::json!({ name.as_str(): if merged { 3 } else { 1 }, "other": 4 }),
+            "{raw:?}"
+        );
+        let usage = if merged {
+            [11, 22, 33, 44]
+        } else {
+            [1, 2, 3, 4]
+        };
+        assert_eq!(
+            row["model_usage"],
+            serde_json::json!({ name.as_str(): usage, "other": [5, 6, 7, 8] }),
+            "{raw:?}"
+        );
+        assert_eq!(
+            row["hook_overhead_breakdown"],
+            serde_json::json!({ name.as_str(): if merged { 12 } else { 5 }, "other": 1 }),
+            "{raw:?}"
+        );
+        assert_eq!(row["input_tokens"], 9);
+
+        let label: String = sqlx::query_scalar("select label from api_keys where key_hash = $1")
+            .bind(format!("h{i}"))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let typed = if is_absolute_path(raw) {
+            clean_repo(raw)
+        } else {
+            raw.to_string()
+        };
+        assert_eq!(label, typed, "{raw:?}");
+    }
+
+    let ids: Vec<String> =
+        sqlx::query_scalar("select session_id from token_logs where repo like 'by-id-%'")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(ids.len(), 3);
+    assert!(
+        ids.iter().all(|id| uuid::Uuid::parse_str(id).is_ok()),
+        "{ids:?}"
+    );
+    let home: String = sqlx::query_scalar("select repo from token_logs where session_id = 'home'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(home, "unknown");
+    let odd: serde_json::Value =
+        sqlx::query_scalar("select to_jsonb(t) from token_logs t where session_id = 'null'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(odd["hook_overhead_breakdown"], serde_json::json!({}));
+    assert_eq!(odd["mcp_calls"], serde_json::json!({ "x": i64::MAX }));
+    assert_eq!(odd["mcp_servers"], serde_json::json!([]));
+    assert_eq!(odd["model_usage"], serde_json::json!({ "m": [1, 0, 0, 4] }));
+
+    let groups: Vec<(String, String)> =
+        sqlx::query_as("select repo, group_name from repo_aliases order by repo")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    let groups: Vec<(&str, &str)> = groups.iter().map(|g| (&*g.0, &*g.1)).collect();
+    assert_eq!(
+        groups,
+        [
+            ("kept", "group"),
+            ("one", "team"),
+            ("three", "work / laptop")
+        ]
+    );
+
+    let first = stored_rows(&db.pool).await;
+    let after: i64 = sqlx::query_scalar(count).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(after, before, "no session is lost");
+    for leak in ["moth", "secret-client"] {
+        assert!(!first.iter().any(|r| r.contains(leak)), "{leak} is left");
+    }
+
+    // The second run changes nothing, not even by rewriting a row with equal values.
+    let xmin = "select array_agg(x order by x) from (
+                  select id::text || ':' || xmin::text as x from token_logs
+                  union all select repo || ':' || xmin::text from repo_aliases
+                  union all select key_hash || ':' || xmin::text from api_keys) v";
+    let versions: Vec<String> = sqlx::query_scalar(xmin).fetch_one(&db.pool).await.unwrap();
+    sqlx::raw_sql(MIGRATION_0020)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored_rows(&db.pool).await, first);
+    let again: Vec<String> = sqlx::query_scalar(xmin).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(again, versions);
+
+    db.drop_db().await;
+}
+
+/// A report that is being stored while the migration starts must win: the
+/// migration waits for it instead of writing back what it read before.
+#[tokio::test]
+async fn migration_0020_keeps_a_report_that_arrives_while_it_starts() {
+    let Some(db) = empty_db().await else { return };
+    migrate_up_to(&db.pool, 19).await;
+    let user = insert_user(&db.pool, "race@test.local").await;
+    insert_raw_row(&db.pool, user, "s", "app", "/Users/moth/app").await;
+
+    let mut report = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "update token_logs set input_tokens = 500, model = 'm2', project_path = 'app',
+                model_usage = '{\"m2\": [500, 0, 0, 0]}' where session_id = 's'",
+    )
+    .execute(&mut *report)
+    .await
+    .unwrap();
+    let pool = db.pool.clone();
+    let migration = tokio::spawn(async move { MIGRATOR.run(&pool).await });
+    let mut waits = false;
+    for _ in 0..200 {
+        waits = sqlx::query_scalar(
+            "select exists (select 1 from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if waits {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(waits, "the migration waits for the open report");
+    report.commit().await.unwrap();
+    migration.await.unwrap().expect("0020 applies");
+
+    let row: (i64, String, serde_json::Value) =
+        sqlx::query_as("select input_tokens, model, model_usage from token_logs")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        (
+            500,
+            "m2".into(),
+            serde_json::json!({ "m2": [500, 0, 0, 0] })
+        )
+    );
+    db.drop_db().await;
+}
