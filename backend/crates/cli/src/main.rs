@@ -3684,7 +3684,7 @@ mod tests {
     fn nothing_of_the_session_is_no_report_instead_of_zeros() {
         let path = fixture_projects().join(format!("-home-dev-demo-app/{DEMO_SESSION}.jsonl"));
         let resolver = PluginResolver::default();
-        assert!(parse_session("another-session", &[path.clone()], &resolver).is_none());
+        assert!(parse_session("another-session", std::slice::from_ref(&path), &resolver).is_none());
         assert!(parse_session(DEMO_SESSION, &[path.with_file_name("gone.jsonl")], &resolver).is_none());
     }
 
@@ -3703,7 +3703,7 @@ mod tests {
         let resolver = PluginResolver::default();
         let send = |files: &[PathBuf]| sessions_to_send(files, &resolver, None, None);
         let (both, skipped) = send(&[cont.clone(), main.clone()]);
-        let (alone, _) = send(&[cont.clone()]);
+        let (alone, _) = send(std::slice::from_ref(&cont));
         let live = parse_session("s1", &live_transcripts("s1", &cont), &resolver).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((both.len(), skipped), (1, 0));

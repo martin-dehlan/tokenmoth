@@ -116,7 +116,7 @@ fn find(model: &str) -> (&'static Listed, bool) {
     }
     let retired = model.to_ascii_lowercase().contains("claude-3-");
     let nearest = if retired {
-        same_family.last()
+        same_family.next_back()
     } else {
         same_family.next()
     };
