@@ -4,6 +4,7 @@ import posthog from "posthog-js";
 import { PostHogProvider as PHProvider } from "posthog-js/react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
+import { privacyOptions } from "@/lib/analyticsScrub";
 import { CONSENT_EVENT, readConsent } from "@/lib/consent";
 import { publicEnv } from "@/lib/env.public";
 
@@ -21,6 +22,7 @@ function ensureInitialized() {
     capture_pageview: false, // we send $pageview on route change below
     person_profiles: "identified_only",
     opt_out_capturing_by_default: true,
+    ...privacyOptions,
   });
   initialized = true;
 }
