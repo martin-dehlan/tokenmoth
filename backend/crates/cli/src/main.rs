@@ -1612,8 +1612,12 @@ fn telemetry_body(
     // the parser (e.g. a local model file) still can't leave (#349).
     let repo = name_only(repo);
     let mcp: Vec<String> = mcp.iter().map(|s| name_only(s)).collect();
-    let buckets: Vec<Value> = p
-        .buckets
+    let mut named: BTreeMap<BucketKey, BucketTokens> = BTreeMap::new();
+    for (k, t) in &p.buckets {
+        let key = BucketKey { model: name_only(&k.model), ..k.clone() };
+        named.entry(key).or_default().zip(t, |a, b| a + b);
+    }
+    let buckets: Vec<Value> = named
         .iter()
         .map(|(k, t)| {
             json!({
@@ -3149,6 +3153,17 @@ mod tests {
                     (name.to_string(), [1, 1, 1, 1]),
                 ]),
                 model: Some(path.to_string()),
+                buckets: [path, name]
+                    .map(|model| {
+                        let key = BucketKey {
+                            model: model.to_string(),
+                            subagent: true,
+                            fast: false,
+                            over_100k: false,
+                        };
+                        (key, BucketTokens { input: 1, output: 2, ..Default::default() })
+                    })
+                    .into(),
                 ..Default::default()
             };
             let body = telemetry_body("sess", path, &p, None, &[path.to_string()]);
@@ -3159,6 +3174,11 @@ mod tests {
             // Keys that become the same name are added up, not dropped.
             assert_eq!(body["hook_overhead_breakdown"], json!({ name: 7 }));
             assert_eq!(body["model_usage"], json!({ name: [2, 4, 5, 3] }));
+            // Two paths with one name are one entry; "unknown" twice is one as well.
+            let buckets = body["usage_buckets"].as_array().unwrap();
+            assert_eq!(buckets.len(), 1);
+            assert_eq!(buckets[0]["model"], name);
+            assert_eq!([&buckets[0]["input"], &buckets[0]["output"]], [2, 4]);
         }
     }
 
@@ -3201,6 +3221,15 @@ mod tests {
             let line = json!({ "sessionId": path }).to_string();
             let p = parse_transcript(&line, &PluginResolver::default());
             assert_eq!(p.session_id, None);
+            // Not by backfill either, from the lines or from the file name (#344).
+            let dir = std::env::temp_dir().join(format!("tm_path_id_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let files = [dir.join("s1.jsonl"), dir.join("-Users-moth-app.jsonl")];
+            std::fs::write(&files[0], &line).unwrap();
+            std::fs::write(&files[1], json!({ "sessionId": "-Users-moth-app" }).to_string()).unwrap();
+            let (sent, skipped) = sessions_to_send(&files, &PluginResolver::default(), None, None);
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!((sent.len(), skipped), (0, 2));
             // Refused before any request: the URL is not reachable.
             let params = json!({ "name": "report_session", "arguments": { "session_id": path } });
             let r = mcp_tools_call(&client, "http://127.0.0.1:1", "k", Some(json!(1)), Some(&params));

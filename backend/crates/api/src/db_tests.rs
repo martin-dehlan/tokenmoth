@@ -1647,6 +1647,14 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
             "mcp_calls": { path: 1 },
             "model_usage": { path: [1, 2, 3, 4], name: [1, 1, 1, 1] },
             "hook_overhead_breakdown": { path: 5, name: 2, "text": path },
+            "input_tokens": 2, "cache_read_input_tokens": 3,
+            "cache_creation_input_tokens": 4, "output_tokens": 5,
+            "counting_version": 2,
+            "usage_buckets": [
+                { "model": path, "subagent": true, "input": 1, "cache_read": 2,
+                  "cache_write_5m": 3, "output": 4 },
+                { "model": name, "input": 1, "cache_read": 1, "cache_write_1h": 1, "output": 1 },
+            ],
         });
         // The second round updates a row that still holds the raw path, the
         // third has no repo and falls back to the project.
@@ -1682,6 +1690,11 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
                 row["model_usage"],
                 serde_json::json!({ name: [2, 3, 4, 5] })
             );
+            let buckets = row["usage_buckets"].as_array().unwrap();
+            assert_eq!(buckets.len(), 2);
+            for b in buckets {
+                assert_eq!(b["model"], name);
+            }
             assert_eq!(
                 row["hook_overhead_breakdown"],
                 serde_json::json!({ name: 7 })

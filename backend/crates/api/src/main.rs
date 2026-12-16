@@ -317,6 +317,10 @@ impl Telemetry {
                 .zip(b)
                 .for_each(|(x, y)| *x = x.saturating_add(y))
         });
+        // Entries that end up under one name stay separate; every reader sums them.
+        for b in &mut self.usage_buckets {
+            b.model = clean_name(&b.model);
+        }
         // Only `{name: count}` is kept, the shape the dashboard reads.
         let breakdown: HashMap<String, i64> = match self.hook_overhead_breakdown {
             serde_json::Value::Object(m) => m
