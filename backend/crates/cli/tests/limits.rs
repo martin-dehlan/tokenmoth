@@ -270,17 +270,41 @@ fn on_needs_the_key_the_sender_will_read() {
 
 #[test]
 fn setup_for_another_server_moves_the_readings_along() {
-    let (old, old_rx) = api(|| {});
-    let (new, new_rx) = api(|| {});
-    let home = Home::new("setup", &mine());
+    // `--local` writes the hooks elsewhere, but the key and the status line are global.
+    for local in [false, true] {
+        let (old, old_rx) = api(|| {});
+        let (new, new_rx) = api(|| {});
+        let home = Home::new("setup", &mine());
+        home.ok(&["limits", "on", "--api-url", &old]);
+        next(&old_rx);
+        let mut args = vec!["setup", "--key", "tm_new", "--api-url", &new];
+        if local {
+            args.push("--local");
+        }
+        let mut setup = home.command(BIN, &args);
+        let out = setup.current_dir(&home.0).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.contains(&format!("limits on --api-url {new}")), "{out}");
+        assert_eq!(home.status_line(8.0), "it's mine\n");
+        assert!(next(&new_rx).starts_with("POST /v1/limits {"));
+        assert!(
+            old_rx.try_recv().is_err(),
+            "the new key never goes to the old server"
+        );
+    }
+}
+
+#[test]
+fn setup_moves_the_server_even_if_the_status_line_cannot_move() {
+    let (old, _old_rx) = api(|| {});
+    let home = Home::new("stuck", &mine());
     home.ok(&["limits", "on", "--api-url", &old]);
-    next(&old_rx);
-    let out = home.ok(&["setup", "--key", "tm_new", "--api-url", &new]);
-    assert!(out.contains(&format!("limits on --api-url {new}")), "{out}");
-    assert_eq!(home.status_line(8.0), "it's mine\n");
-    assert!(next(&new_rx).starts_with("POST /v1/limits {"));
-    assert!(
-        old_rx.try_recv().is_err(),
-        "the new key never goes to the old server"
-    );
+    let mut settings = home.settings();
+    settings["statusLine"]["type"] = json!("other");
+    home.write(&settings);
+    let out = home.ok(&["setup", "--key", "tm_new", "--api-url", "http://new.test"]);
+    assert!(out.contains("hooks installed"), "{out}");
+    let state = std::fs::read_to_string(home.state()).unwrap();
+    assert!(state.contains("http://new.test"), "{state}");
 }

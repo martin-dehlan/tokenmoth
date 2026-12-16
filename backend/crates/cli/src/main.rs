@@ -391,6 +391,7 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
     // The key lives in ~/.tokenmoth/credentials (0600) — NEVER in the hook
     // command: argv shows up in `ps` and settings.json is often world-readable.
     let cred = credentials_path().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
+    limits::move_server(api_url)?;
     write_credentials_file(&cred, key)?;
 
     // Use this binary's absolute path so the hook resolves regardless of the
@@ -404,7 +405,7 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
     let outcome = apply_setup(&mut root, &bin, api_url)?;
     // A status line that cannot move must not keep the hooks from being installed.
     let status_line_moved = !local
-        && limits::refresh(&mut root, &bin, api_url).unwrap_or_else(|e| {
+        && limits::refresh(&mut root, &bin).unwrap_or_else(|e| {
             println!("⚠ limits per repo: {e}");
             false
         });

@@ -225,20 +225,28 @@ fn forget() -> anyhow::Result<Option<String>> {
     Ok(api_url)
 }
 
-/// `setup` from another binary or for another server moves the status line along: the
-/// key it saves must not go to the old server. True = `root` changed.
-pub fn refresh(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<bool> {
+/// `setup` for another server, called before it saves the new key: that key must never
+/// go to the old server, neither with a reading nor with `limits off`.
+pub fn move_server(api_url: &str) -> anyhow::Result<()> {
     let Some(mut state) = read_json::<State>(&state_path()?) else {
+        return Ok(());
+    };
+    if state.api_url != api_url {
+        let old = std::mem::replace(&mut state.api_url, api_url.to_string());
+        write_state(&state)?;
+        println!("⚠ limits per repo now go to {api_url}; turn them on there: tokenmoth limits on --api-url {api_url}");
+        println!("  readings sent before stay on {old}");
+    }
+    Ok(())
+}
+
+/// `setup` from another binary moves the status line along. True = `root` changed.
+pub fn refresh(root: &mut Value, bin: &str) -> anyhow::Result<bool> {
+    let Some(state) = read_json::<State>(&state_path()?) else {
         return Ok(false);
     };
     if !status_command(root).is_some_and(is_ours) {
         return Ok(false);
-    }
-    // First, even if the status line can't move: `setup` has saved the new server's key.
-    if state.api_url != api_url {
-        state.api_url = api_url.to_string();
-        write_state(&state)?;
-        println!("⚠ limits per repo now go to {api_url}; turn them on there: tokenmoth limits on --api-url {api_url}");
     }
     let before = root.clone();
     install(root, bin, Some(state))?;
