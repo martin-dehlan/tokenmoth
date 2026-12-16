@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# skills@a6aeaf3 (managed by skills/sync.sh, edit it there)
+# skills@eb445e2 (managed by skills/sync.sh, edit it there)
 # check_skill_candidate.sh: a PR that corrects shipped UI must say what the skills learn from it.
 #
 # Usage:  TITLE="<pr title>" BODY="<pr body>" scripts/check_skill_candidate.sh [base-ref]
-# Exit:   0 not a UI correction, or it has the line; 1 the line is missing; 2 base ref missing
+# Exit:   0 not a UI correction, or it has the line; 1 the line is missing; 2 TITLE or base ref missing
 #
 # A UI correction is a PR titled fix(...) or design(...) whose diff touches UI files: in a Dart
 # app presentation code, widgets, the theme or l10n copy; in a web app pages and components
@@ -19,6 +19,11 @@ set -euo pipefail
 base="${1:-origin/main}"
 title="${TITLE:-}"
 body="${BODY:-}"
+
+# Without a title every PR would count as "not a fix" and pass unchecked.
+if [ -z "${title//[[:space:]]/}" ]; then
+  echo 'check_skill_candidate: TITLE is empty. Usage: TITLE="<pr title>" BODY="<pr body>" check_skill_candidate.sh [base-ref]' >&2; exit 2
+fi
 
 if ! printf '%s' "$title" | grep -qE '^(fix|design)(\([^)]*\))?!?:'; then
   echo "skill candidate: not a fix or design PR"; exit 0

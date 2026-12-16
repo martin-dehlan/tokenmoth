@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@c6f9609 (managed by skills/sync.sh, edit it there)
+# skills@eb445e2 (managed by skills/sync.sh, edit it there)
 # PreToolUse (Write|Edit|MultiEdit and Bash): warns, never blocks, when a call is about to put a
 # file or folder directly into the home folder, a volume root (/Volumes/<disk>/) or next to the
 # repo (a sibling worktree). Loose logs and worktrees there pile up and nobody knows what they
@@ -17,7 +17,7 @@
 # Leading VAR=value words and sudo, env, time, nohup and command are skipped.
 # Not caught (a heuristic over the command text): a relative target after `cd ~` or
 # `cd /Volumes/x`, paths built in variables or with $(...), writes made inside a script the
-# command runs, `git -C <dir> worktree add`, `git worktree add --orphan`, `wget -O`, `touch`,
+# command runs, a write word split by quotes (t"e"e, git work"tree" add), `git -C <dir> worktree add`, `git worktree add --orphan`, `wget -O`, `touch`,
 # `mkdir`, `cp -t <dir>`, -o of other programs (unzip -o is not a target), a target past the first 4 KB of the
 # command.
 # Warned by mistake: text in a heredoc body within the first 4 KB, and quoted text such as
@@ -25,6 +25,12 @@
 # Names starting with a dot (~/.zshrc, ~/.claude/...) are config, not clutter: never warned.
 export LC_ALL=C   # bytes, not characters: a multibyte char cut at 4 KB cannot break sed
 input=$(cat)
+# Most calls (git status, ls, grep) hold none of the words a write needs: done in bash, before
+# the dozen process starts below. One * per pattern, so each test is linear.
+case "$input" in
+  *">"*|*file_path*|*tee*|*cp*|*mv*|*-o*|*worktree*) ;;   # -o covers --output
+  *) exit 0 ;;
+esac
 sl='/' c1=$'\001' c2=$'\002' hb=$'[\200-\377]'
 home=${HOME%/}
 max=4096
