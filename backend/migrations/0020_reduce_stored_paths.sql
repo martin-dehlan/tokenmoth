@@ -9,6 +9,13 @@
 -- usage_buckets (0019) is not here: only an API that already reduces names writes it.
 -- A raw path cannot be restored afterwards. No row is logged or copied.
 
+-- Every row is computed, which can take longer than a role's default limit.
+set local statement_timeout = 0;
+
+-- The update below writes values it computed from a snapshot. Without the lock, a report that
+-- arrives meanwhile would get its names and counts overwritten with the older ones. Reads go on.
+lock table token_logs, repo_aliases, api_keys in share row exclusive mode;
+
 -- Rust's str::trim(): all Unicode white space.
 create or replace function pg_temp.tm_trim(s text) returns text language sql immutable as $$
   select btrim(s, U&' \0009\000A\000B\000C\000D\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')
@@ -23,7 +30,7 @@ create or replace function pg_temp.tm_hides_username(s text) returns boolean lan
   select n like '~%'
       or ((n like '-%' or (substr(n, 2, 2) = '--' and octet_length(left(n, 1)) = 1))
           and (position('-users-' in n) > 0 or position('-home-' in n) > 0))
-  from (select lower(pg_temp.tm_trim(s)) as n) x
+  from (select lower(pg_temp.tm_trim(s) collate "C") as n) x
 $$;
 
 -- `Users/<name>` or `home/<name>` at a filesystem root.
@@ -64,9 +71,17 @@ create or replace function pg_temp.tm_clean_typed(raw text) returns text languag
   from (select pg_temp.tm_trim(raw) as s) a
 $$;
 
--- A bigint column of the API cannot hold more, so a merged count stops there.
+-- A whole number the API can hold (bigint), else null.
+create or replace function pg_temp.tm_count(v jsonb) returns numeric language sql immutable as $$
+  select case when jsonb_typeof(v) = 'number' and v #>> '{}' ~ '^-?[0-9]+$'
+               and (v #>> '{}')::numeric between -9223372036854775808 and 9223372036854775807
+              then (v #>> '{}')::numeric end
+$$;
+
+-- A merged count stops at the limit of bigint.
 create or replace function pg_temp.tm_bigint(n numeric) returns bigint language sql immutable as $$
-  select greatest(least(n, 9223372036854775807), -9223372036854775808)::bigint
+  select case when n is not null
+              then greatest(least(n, 9223372036854775807), -9223372036854775808)::bigint end
 $$;
 
 -- `{name: count}`: counts under names that become equal are added up. Anything that is not a
@@ -74,11 +89,9 @@ $$;
 create or replace function pg_temp.tm_clean_counts(j jsonb) returns jsonb language sql immutable as $$
   select coalesce(jsonb_object_agg(name, total), '{}'::jsonb)
   from (
-    select pg_temp.tm_clean_name(e.key) as name, pg_temp.tm_bigint(sum((e.value #>> '{}')::numeric)) as total
+    select pg_temp.tm_clean_name(e.key) as name, pg_temp.tm_bigint(sum(pg_temp.tm_count(e.value))) as total
     from jsonb_each(case when jsonb_typeof(j) = 'object' then j else '{}'::jsonb end) e
-    where case when jsonb_typeof(e.value) = 'number' and e.value #>> '{}' ~ '^-?[0-9]+$'
-               then (e.value #>> '{}')::numeric between -9223372036854775808 and 9223372036854775807
-               else false end
+    where pg_temp.tm_count(e.value) is not null
     group by 1
   ) m
 $$;
@@ -89,8 +102,10 @@ create or replace function pg_temp.tm_clean_usage(j jsonb) returns jsonb languag
   from (
     select name, jsonb_agg(total order by pos) as counts
     from (
-      select pg_temp.tm_clean_name(e.key) as name, v.pos, pg_temp.tm_bigint(sum((v.n)::numeric)) as total
-      from jsonb_each(j) e, jsonb_array_elements_text(e.value) with ordinality v(n, pos)
+      select pg_temp.tm_clean_name(e.key) as name, v.pos, pg_temp.tm_bigint(sum(coalesce(pg_temp.tm_count(v.n), 0))) as total
+      from jsonb_each(case when jsonb_typeof(j) = 'object' then j else '{}'::jsonb end) e,
+           jsonb_array_elements(case when jsonb_typeof(e.value) = 'array' then e.value
+                                     else '[]'::jsonb end) with ordinality v(n, pos)
       group by 1, 2
     ) p
     group by name
@@ -99,8 +114,27 @@ $$;
 
 create or replace function pg_temp.tm_clean_list(j jsonb) returns jsonb language sql immutable as $$
   select coalesce(jsonb_agg(pg_temp.tm_clean_name(v.name) order by v.pos), '[]'::jsonb)
-  from jsonb_array_elements_text(j) with ordinality v(name, pos)
+  from jsonb_array_elements_text(case when jsonb_typeof(j) = 'array' then j else '[]'::jsonb end)
+       with ordinality v(name, pos)
+  where v.name is not null
 $$;
+
+-- The last segment of a home directory: the username, if a session ran there.
+create or replace function pg_temp.tm_home_name(path text) returns text language sql immutable as $$
+  select case when pg_temp.tm_is_home(p) then pg_temp.tm_trim(substring(rtrim(p, '/\') from '[^/\\]*$')) end
+  from (select pg_temp.tm_trim(path) as p) a
+$$;
+
+-- A group member that is a username goes, if no other session has a repo of that name. This runs
+-- before the update, which removes the paths that show it. (Where only the username was stored
+-- and no path, nothing tells it from a repo name, so it stays.)
+delete from repo_aliases a
+ where exists (select 1 from token_logs t
+                where t.user_id = a.user_id and t.repo = a.repo
+                  and pg_temp.tm_home_name(t.project_path) = t.repo)
+   and not exists (select 1 from token_logs t
+                where t.user_id = a.user_id and t.repo = a.repo
+                  and pg_temp.tm_home_name(t.project_path) is distinct from t.repo);
 
 -- session_id is unique in the whole table and the API refuses a path there, so no later report
 -- can match such a row. A random id stays unique and, unlike a hash, cannot be checked against
@@ -120,8 +154,7 @@ update token_logs t
            case when pg_temp.tm_has_separator(session_id) or pg_temp.tm_hides_username(session_id)
                 then gen_random_uuid()::text else session_id end as session_id,
            -- Run from a home directory, the repo name was the username.
-           case when pg_temp.tm_is_home(pg_temp.tm_trim(project_path))
-                 and repo = pg_temp.tm_trim(substring(rtrim(pg_temp.tm_trim(project_path), '/\') from '[^/\\]*$'))
+           case when pg_temp.tm_home_name(project_path) = repo
                 then 'unknown' else pg_temp.tm_clean_repo(repo) end as repo,
            pg_temp.tm_clean_repo(project_path) as project_path,
            pg_temp.tm_clean_name(model) as model,
@@ -141,12 +174,22 @@ update token_logs t
 
 -- A member name that is a path matches no session (token_logs.repo has been a plain name since
 -- 0014), and one that hides a username now belongs to 'unknown'. Renaming either could pull
--- other sessions into the group, so the entry goes. The sessions stay. A group whose own name
--- comes down to 'unknown' is dissolved for the same reason.
-delete from repo_aliases
- where repo is distinct from pg_temp.tm_clean_repo(repo)
-    or (group_name is distinct from pg_temp.tm_clean_typed(group_name)
-        and pg_temp.tm_clean_typed(group_name) = 'unknown');
+-- other sessions into the group, so the entry goes. The sessions stay.
+delete from repo_aliases where repo is distinct from pg_temp.tm_clean_repo(repo);
+
+-- A group named with a path gets the reduced name if the user has no other group, member or
+-- repo of that name. Otherwise it is dissolved: renaming would merge unrelated sessions.
+delete from repo_aliases a
+ using (select distinct user_id, group_name, pg_temp.tm_clean_typed(group_name) as name
+          from repo_aliases) g
+ where g.user_id = a.user_id and g.group_name = a.group_name and g.name <> g.group_name
+   and (g.name = 'unknown'
+        or exists (select 1 from token_logs t where t.user_id = g.user_id and t.repo = g.name)
+        or exists (select 1 from repo_aliases m
+                    where m.user_id = g.user_id
+                      and (m.repo = g.name
+                           or (m.group_name <> g.group_name
+                               and pg_temp.tm_clean_typed(m.group_name) = g.name))));
 
 update repo_aliases
    set group_name = pg_temp.tm_clean_typed(group_name)
@@ -160,6 +203,8 @@ drop function pg_temp.tm_clean_list(jsonb);
 drop function pg_temp.tm_clean_usage(jsonb);
 drop function pg_temp.tm_clean_counts(jsonb);
 drop function pg_temp.tm_bigint(numeric);
+drop function pg_temp.tm_count(jsonb);
+drop function pg_temp.tm_home_name(text);
 drop function pg_temp.tm_clean_typed(text);
 drop function pg_temp.tm_clean_name(text);
 drop function pg_temp.tm_clean_repo(text);

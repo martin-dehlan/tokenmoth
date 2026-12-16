@@ -2214,7 +2214,8 @@ async fn migration_0020_reduces_stored_rows_like_ingest_and_runs_twice() {
     // What a client that sent no breakdown left behind, and a count at the limit.
     insert_raw_row(&db.pool, user, "null", "app", "plain").await;
     sqlx::query(
-        "update token_logs set hook_overhead_breakdown = 'null',
+        "update token_logs set hook_overhead_breakdown = 'null', mcp_servers = 'null',
+                model_usage = '{\"m\": [1, null, 2.5, 4], \"n\": 5}',
                 mcp_calls = '{\"/a/x\": 9223372036854775807, \"x\": 1}' where session_id = 'null'",
     )
     .execute(&db.pool)
@@ -2228,6 +2229,15 @@ async fn migration_0020_reduces_stored_rows_like_ingest_and_runs_twice() {
         ("one", "/Users/moth/secret-client/team"),
         ("two", "/Users/moth"),
         ("three", "work / laptop"),
+        // Two groups that would become one.
+        ("four", "/Users/moth/a/same"),
+        ("five", "/Users/moth/b/same"),
+        // The new name is a repo with sessions, a member of another group, its own member.
+        ("six", "/Users/moth/a/app"),
+        ("seven", "/Users/moth/a/kept"),
+        ("eight", "/Users/moth/a/eight"),
+        // The username, from the session that ran in the home directory.
+        ("moth", "private"),
     ] {
         alias(&db.pool, user, repo, group).await;
     }
@@ -2314,14 +2324,15 @@ async fn migration_0020_reduces_stored_rows_like_ingest_and_runs_twice() {
         .await
         .unwrap();
     assert_eq!(home, "unknown");
-    let (hooks, calls): (serde_json::Value, serde_json::Value) = sqlx::query_as(
-        "select hook_overhead_breakdown, mcp_calls from token_logs where session_id = 'null'",
-    )
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    assert_eq!(hooks, serde_json::json!({}));
-    assert_eq!(calls, serde_json::json!({ "x": i64::MAX }));
+    let odd: serde_json::Value =
+        sqlx::query_scalar("select to_jsonb(t) from token_logs t where session_id = 'null'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(odd["hook_overhead_breakdown"], serde_json::json!({}));
+    assert_eq!(odd["mcp_calls"], serde_json::json!({ "x": i64::MAX }));
+    assert_eq!(odd["mcp_servers"], serde_json::json!([]));
+    assert_eq!(odd["model_usage"], serde_json::json!({ "m": [1, 0, 0, 4] }));
 
     let groups: Vec<(String, String)> =
         sqlx::query_as("select repo, group_name from repo_aliases order by repo")
@@ -2359,5 +2370,58 @@ async fn migration_0020_reduces_stored_rows_like_ingest_and_runs_twice() {
     let again: Vec<String> = sqlx::query_scalar(xmin).fetch_one(&db.pool).await.unwrap();
     assert_eq!(again, versions);
 
+    db.drop_db().await;
+}
+
+/// A report that is being stored while the migration starts must win: the
+/// migration waits for it instead of writing back what it read before.
+#[tokio::test]
+async fn migration_0020_keeps_a_report_that_arrives_while_it_starts() {
+    let Some(db) = empty_db().await else { return };
+    migrate_up_to(&db.pool, 19).await;
+    let user = insert_user(&db.pool, "race@test.local").await;
+    insert_raw_row(&db.pool, user, "s", "app", "/Users/moth/app").await;
+
+    let mut report = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "update token_logs set input_tokens = 500, model = 'm2', project_path = 'app',
+                model_usage = '{\"m2\": [500, 0, 0, 0]}' where session_id = 's'",
+    )
+    .execute(&mut *report)
+    .await
+    .unwrap();
+    let pool = db.pool.clone();
+    let migration = tokio::spawn(async move { MIGRATOR.run(&pool).await });
+    let mut waits = false;
+    for _ in 0..200 {
+        waits = sqlx::query_scalar(
+            "select exists (select 1 from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if waits {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(waits, "the migration waits for the open report");
+    report.commit().await.unwrap();
+    migration.await.unwrap().expect("0020 applies");
+
+    let row: (i64, String, serde_json::Value) =
+        sqlx::query_as("select input_tokens, model, model_usage from token_logs")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        row,
+        (
+            500,
+            "m2".into(),
+            serde_json::json!({ "m2": [500, 0, 0, 0] })
+        )
+    );
     db.drop_db().await;
 }
