@@ -115,9 +115,15 @@ pub async fn post_reading(
         .await
         .map_err(internal)?;
     for (name, (pct, resets_at)) in windows {
+        // Two reset times minutes apart are one window (windows are hours apart): it keeps
+        // the time it was first seen with, else rounding could split it in two.
         sqlx::query(
             "insert into limit_readings (user_id, limit_window, resets_at, session_id, repo, used_pct)
-             values ($1, $2, $3, $4, $5, $6)
+             values ($1, $2, coalesce(
+               (select resets_at from limit_readings
+                where user_id = $1 and limit_window = $2
+                  and resets_at between $3 - interval '5 minutes' and $3 + interval '5 minutes'
+                order by id limit 1), $3), $4, $5, $6)
              on conflict do nothing",
         )
         .bind(user_id)
@@ -367,7 +373,8 @@ mod tests {
         let Some((db, app, jwt, key)) = account().await else {
             return;
         };
-        let end = in_hours(48);
+        // The second after `end` rounds to the next minute.
+        let end = in_hours(48) / 60 * 60 + 29;
         weekly(&app, &key, "a", "moth", 20.0, end).await; // used before: no repo
         weekly(&app, &key, "a", "moth", 25.0, end).await; // moth +5
         weekly(&app, &key, "b", "shop", 26.0, end).await; // first reading of b: no repo
