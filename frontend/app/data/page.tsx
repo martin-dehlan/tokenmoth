@@ -13,8 +13,8 @@ export const metadata: Metadata = {
 // desktop_telemetry_body() in backend/crates/cli/src/main.rs. If a field is added
 // there, add it here.
 const SENT: { field: string; note: string }[] = [
-  { field: "session id", note: "random id of the session, used to de-duplicate; in Claude Desktop, an id Claude picks" },
-  { field: "repo name", note: "basename only, e.g. \"tokenmoth\", never the absolute path; outside a git repo, the folder's name. Claude Desktop sessions send \"Claude Desktop\" and, if Claude names one, the project" },
+  { field: "session id", note: "random id of the session, used to de-duplicate. In Claude Desktop, an id Claude picks" },
+  { field: "repo name", note: "basename only, e.g. \"tokenmoth\", never the absolute path. Outside a git repo, the folder's name. Claude Desktop sessions send \"Claude Desktop\" and, if Claude names one, the project" },
   { field: "model names", note: "which Claude models the session used" },
   { field: "token counts", note: "input, output, cache read and cache creation, as plain integers" },
   { field: "hook overhead", note: "total + per-hook token cost; includes hook/plugin names" },
