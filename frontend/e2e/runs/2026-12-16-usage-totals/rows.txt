@@ -1,0 +1,63 @@
+PASS  X1 · deleting the account in settings also removes its sign-in user
+    X1-X1-after-delete.jpg
+PASS  A1 · the API refuses a token whose session was revoked
+PASS  E1 · provider refusal: the callback redirects with a fixed code
+PASS  E2 · code exchange fails: the callback redirects with a fixed code
+PASS  E3 · code exchange fails on a deep link: the callback redirects with a fixed code
+PASS  S1 · one sign-in from the landing page's sign-in link lands on the dashboard
+    S1-1-signed-in-once.jpg
+PASS  S2 · one sign-in from the landing page's get-key button lands on onboarding
+    S2-2-onboarding-once.jpg
+PASS  S3 · of two sign-ins started in one browser, the first one still finishes
+PASS  S4 · a sign-in without a flow id (JS from before #299) still finishes
+PASS  S5 · a crafted next= after sign-in stays on this site
+PASS  S6 · a signed-out deep link returns to that page after sign-in
+    S6-6-deep-link-return.jpg
+PASS  V1 · a session revoked on the server is treated as signed out
+    V1-1-revoked-dotted.jpg
+    V1-2-revoked-landing.jpg
+PASS  P1 · a visitor who never signs in gets no cookie and no storage entry
+PASS  P2 · the dashboard remembers the time zone
+PASS  P3 · click analytics skips the plan picker
+PASS  D1 · phone chart: the peak callout does not cover the line label
+    D1-phone-chart.jpg
+PASS  D2 · a repo with one session says 1 session
+PASS  D3 · a repo page without sessions shows active days 0
+    D3-empty-repo.jpg
+PASS  G1 · merge two repos into one row
+    G1-1-before.jpg
+    G1-2-merged.jpg
+    G1-3-member-page.jpg
+PASS  G2 · unmerge all brings both rows back
+    G2-1-group-page.jpg
+    G2-2-unmerged.jpg
+PASS  G3 · merge with an expired session says so and changes nothing
+    G3-1-expired.jpg
+PASS  G4 · phone width has no horizontal scroll
+    G4-phone-dashboard.jpg
+    G4-phone-repo-e2e-alpha.jpg
+PASS  G7 · a session that just ended renders without a hydration error
+    G7-1-fresh.jpg
+PASS  G5 · another account never sees or changes A's groups
+    G5-1-b-dashboard.jpg
+    G5-2-b-on-a-repo.jpg
+PASS  G6 · gated pages and routes send a signed-out visitor to sign-in
+    G6-0-landing.jpg
+    G6-1-login.jpg
+PASS  U1 · a suggestion changes nothing until it is accepted
+    U1-1-card.jpg
+    U1-2-merged.jpg
+PASS  U2 · a dismissed suggestion stays away after a reload
+PASS  U3 · an expired session says so and changes nothing
+PASS  U4 · phone width and dark theme
+    U4-1-phone-dark.jpg
+PASS  T1 · an old estimate is marked, importing it again corrects it and adds nothing
+PASS  T2 · the dashboard shows the subagents' share, the notice and the price note
+    T2-dashboard.jpg
+    T2-dashboard-phone.jpg
+PASS  T3 · a session shows its subagents and a cost anatomy of the main thread
+    T3-session.jpg
+    T3-repo.jpg
+    T3-repo-dark.jpg
+    T3-repo-phone.jpg
+RUN   passed
