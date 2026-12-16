@@ -230,6 +230,16 @@ fn uninstall_restores_and_names_the_server_that_still_has_readings() {
     );
     assert_eq!(home.settings(), json!({}));
     assert!(!home.state().exists());
+
+    // Also when the user replaced the status line since.
+    home.ok(&["limits", "on", "--api-url", &url]);
+    home.write(&mine());
+    let out = home.ok(&["uninstall"]);
+    assert!(
+        out.contains(&format!("limits off --api-url {url}")),
+        "{out}"
+    );
+    assert_eq!(home.settings(), mine());
 }
 
 #[test]
@@ -243,6 +253,15 @@ fn on_needs_the_key_the_sender_will_read() {
     assert!(!on(&home).status.success(), "another key is saved");
     assert_eq!(home.settings(), mine());
     std::fs::remove_file(home.0.join(".tokenmoth/credentials")).unwrap();
+    let unsaved = home.0.join(".tokenmoth/credentials");
+    let mut down = home.command(BIN, &["limits", "on", "--api-url", "http://127.0.0.1:1"]);
+    assert!(!down
+        .env("TOKENMOTH_API_KEY", "tm_typo")
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!unsaved.exists(), "a key no server accepted is not saved");
     assert!(on(&home).status.success());
     next(&rx);
     let saved = std::fs::read_to_string(home.0.join(".tokenmoth/credentials")).unwrap();

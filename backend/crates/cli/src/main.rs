@@ -402,7 +402,12 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
     // another binary or an old-format hook (inline --key) ends with one
     // key-free hook per event that runs THIS binary.
     let outcome = apply_setup(&mut root, &bin, api_url)?;
-    let status_line_moved = !local && limits::refresh(&mut root, &bin, api_url)?;
+    // A status line that cannot move must not keep the hooks from being installed.
+    let status_line_moved = !local
+        && limits::refresh(&mut root, &bin, api_url).unwrap_or_else(|e| {
+            println!("⚠ limits per repo: {e}");
+            false
+        });
     if outcome.changed || status_line_moved {
         write_settings(&path, &root)?;
     }
@@ -717,22 +722,21 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     let removed = uninstall_hook(&mut root);
     let status_line = !local && limits::restore_status_line(&mut root)?;
     if removed == 0 && !status_line {
-        if !local {
-            limits::forget()?; // left over when the user replaced the status line
-        }
         println!("no tokenmoth hook found in {}", path.display());
+        if !local {
+            limits::forget_and_say()?; // left over when the user replaced the status line
+        }
         return Ok(());
     }
     write_settings(&path, &root)?;
     if removed > 0 {
         println!("✓ removed tokenmoth hook from {}", path.display());
     }
-    let limits_api = if local { None } else { limits::forget()? };
     if status_line {
         println!("✓ your status line is restored");
     }
-    if let Some(api_url) = limits_api {
-        println!("  your limit readings stay on the server; delete them with: tokenmoth limits off --api-url {api_url}");
+    if !local {
+        limits::forget_and_say()?;
     }
     if let Some(cred) = credentials_path() {
         if cred.exists() {

@@ -448,7 +448,6 @@ mod tests {
         let Some((db, app, jwt, key)) = account().await else {
             return;
         };
-        turn_on(&app, &key).await;
         let end = in_hours(2);
         let body = |sid: &str, repo: &str, pct: f64, at: i64| json!({ "session_id": sid, "repo": repo, "five_hour": { "used_percentage": pct, "resets_at": at } });
         for (token, b, want) in [
@@ -480,6 +479,7 @@ mod tests {
             false,
             "a refused reading turns nothing on"
         );
+        turn_on(&app, &key).await;
 
         for (sid, repo) in [("a", "/Users/moth/secret/app"), ("b", "/Users/moth")] {
             for pct in [1.0, 2.0] {

@@ -82,8 +82,9 @@ pub fn cmd_limits(action: &LimitsCmd) -> anyhow::Result<()> {
 }
 
 /// The key the background sender will find: the environment of Claude Code may lack
-/// what this shell exports, so the key has to be in the credentials file.
-fn sender_key() -> anyhow::Result<String> {
+/// what this shell exports, so the key has to be in the credentials file. The path is
+/// where to save it, when none is saved yet.
+fn sender_key() -> anyhow::Result<(String, Option<PathBuf>)> {
     let key = need_key(None)?;
     let path = credentials_path().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
     let saved = std::fs::read_to_string(&path).ok();
@@ -92,10 +93,8 @@ fn sender_key() -> anyhow::Result<String> {
             "$TOKENMOTH_API_KEY is not the key saved in {}; unset it, or save it with `tokenmoth setup`. Nothing was changed.",
             path.display()
         ),
-        Some(_) => {}
-        None => write_credentials_file(&path, &key)?,
+        saved => Ok((key, saved.is_none().then_some(path))),
     }
-    Ok(key)
 }
 
 fn cmd_on(api_url: &str) -> anyhow::Result<()> {
@@ -103,7 +102,7 @@ fn cmd_on(api_url: &str) -> anyhow::Result<()> {
     let bin = std::env::current_exe()?.to_string_lossy().into_owned();
     // A settings file this cannot change fails before anything is turned on.
     install(&mut load_settings(&path)?, &bin, read_json(&state_path()?))?;
-    let key = sender_key()?;
+    let (key, save_to) = sender_key()?;
 
     // The server first: an API that does not know the option must not cost a status line.
     let res = client()?
@@ -117,6 +116,9 @@ fn cmd_on(api_url: &str) -> anyhow::Result<()> {
         );
     }
     check(res)?;
+    if let Some(path) = save_to {
+        write_credentials_file(&path, &key)?; // only a key the server accepted
+    }
 
     // Read again: Claude Code or the user may have written the file during the request.
     let mut root = load_settings(&path)?;
@@ -202,9 +204,17 @@ pub fn restore_status_line(root: &mut Value) -> anyhow::Result<bool> {
     restore(root, read_json(&state_path()?), cfg!(windows))
 }
 
+/// `uninstall`: deletes the local state and names the server that still holds readings.
+pub fn forget_and_say() -> anyhow::Result<()> {
+    if let Some(api_url) = forget()? {
+        println!("  your limit readings stay on the server; delete them with: tokenmoth limits off --api-url {api_url}");
+    }
+    Ok(())
+}
+
 /// Deletes the local state, after the settings no longer point to it. Returns the API
 /// it sent to, if it was on.
-pub fn forget() -> anyhow::Result<Option<String>> {
+fn forget() -> anyhow::Result<Option<String>> {
     let api_url = read_json::<State>(&state_path()?).map(|s| s.api_url);
     for path in [state_path()?, sent_path()?] {
         match std::fs::remove_file(&path) {
@@ -224,13 +234,13 @@ pub fn refresh(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<boo
     if !status_command(root).is_some_and(is_ours) {
         return Ok(false);
     }
+    let before = root.clone();
+    install(root, bin, Some(state.clone()))?;
     if state.api_url != api_url {
         state.api_url = api_url.to_string();
         write_state(&state)?;
         println!("⚠ limits per repo now go to {api_url}; turn them on there: tokenmoth limits on --api-url {api_url}");
     }
-    let before = root.clone();
-    install(root, bin, Some(state))?;
     Ok(*root != before)
 }
 

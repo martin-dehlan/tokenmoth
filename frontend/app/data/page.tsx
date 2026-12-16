@@ -122,7 +122,8 @@ export default function DataPage() {
             </table>
             <p className="mt-3 text-ui text-muted leading-relaxed max-w-lg">
               <span className="font-mono">npx -y tokenmoth@latest limits off</span> restores your
-              status line and deletes these readings from our server.
+              status line and deletes these readings from our server. On
+              Windows, run it before you remove the CLI or clear the npx cache.
             </p>
           </Section>
 
