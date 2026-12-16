@@ -1025,7 +1025,7 @@ fn group_auto(
 /// PRIVACY: repo and group names are typed by hand, so a path is refused here,
 /// before the request (#349).
 fn refuse_paths<'a>(mut names: impl Iterator<Item = &'a str>) -> anyhow::Result<()> {
-    if names.any(has_separator) {
+    if names.any(|n| !is_plain_id(n.trim())) {
         anyhow::bail!("use the repo name as the dashboard shows it, not a path; nothing was sent");
     }
     Ok(())
@@ -2032,7 +2032,7 @@ fn has_separator(s: &str) -> bool {
     s.contains(['/', '\\'])
 }
 
-/// A session id that is not a path, in either spelling.
+/// An id or name that is not a path, in either spelling.
 fn is_plain_id(s: &str) -> bool {
     !has_separator(s) && !hides_username(s)
 }
@@ -2075,6 +2075,7 @@ fn hides_username(name: &str) -> bool {
 /// it is, a path becomes its last segment, and a root, drive or home directory
 /// becomes "unknown".
 fn name_only(raw: &str) -> String {
+    let raw = raw.trim();
     let name = repo_from_path(raw);
     if is_home(raw) || is_repo_rootish(&name) || hides_username(&name) {
         "unknown".to_string()
@@ -2809,7 +2810,7 @@ mod tests {
 
     /// Paths a sender could be handed. None of them exists as a git repo, and
     /// "moth" stands for the username.
-    const PATHS: [(&str, &str); 16] = [
+    const PATHS: [(&str, &str); 17] = [
         ("/Users/moth/secret-client/app", "app"),
         ("/home/moth/secret-client/app/", "app"),
         ("C:\\Users\\moth\\secret-client\\app", "app"),
@@ -2818,6 +2819,7 @@ mod tests {
         ("/Users/moth", "unknown"),
         ("C:\\Users\\moth\\", "unknown"),
         ("/Users//moth", "unknown"),
+        (" /Users/moth ", "unknown"),
         ("/mnt/c/Users/moth", "unknown"),
         ("\\\\wsl$\\Ubuntu\\home\\moth", "unknown"),
         ("/Volumes/Old Disk/Users/moth", "unknown"),
@@ -2933,6 +2935,7 @@ mod tests {
         for action in [
             GroupCmd::Add { repos: vec![path.clone()], group: "g".into(), key: k.clone(), api_url: u.clone() },
             GroupCmd::Add { repos: vec!["a".into()], group: path.clone(), key: k.clone(), api_url: u.clone() },
+            GroupCmd::Add { repos: vec!["C--Users-moth-app".into()], group: "g".into(), key: k.clone(), api_url: u.clone() },
             GroupCmd::Rm { group: path.clone(), member: None, key: k, api_url: u },
             GroupCmd::Rm { group: "g".into(), member: Some(path), key, api_url: url },
         ] {

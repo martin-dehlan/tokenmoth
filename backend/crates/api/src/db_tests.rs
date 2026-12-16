@@ -1627,6 +1627,8 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
         ("file:///Users/moth/secret-client/app", "app"),
         ("/Users/moth", "unknown"),
         ("/Users//moth", "unknown"),
+        (" /Users/moth ", "unknown"),
+        ("FILE:///Users/moth/secret-client/app", "app"),
         ("/Volumes/Old Disk/Users/moth", "unknown"),
         ("/x/~moth", "unknown"),
         ("/x/-mnt-c-Users-moth-secret-client-app", "unknown"),
@@ -1707,6 +1709,7 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
         for group in [
             serde_json::json!({ "group": path, "repos": ["tokenmoth"] }),
             serde_json::json!({ "group": "g", "repos": [path] }),
+            serde_json::json!({ "group": "g", "repos": ["C--Users-moth-app"] }),
         ] {
             let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&key), Some(group)).await;
             assert_eq!(s, StatusCode::BAD_REQUEST, "{path}");

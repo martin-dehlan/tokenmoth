@@ -1219,7 +1219,7 @@ fn check_name(name: &str, what: &str, max: usize) -> Result<(), String> {
     if name.chars().count() > max {
         return Err(format!("{what} is too long (max {max} characters)"));
     }
-    if name.chars().any(char::is_control) || is_repo_rootish(name) {
+    if name.chars().any(char::is_control) || is_repo_rootish(name) || hides_username(name) {
         return Err(format!(
             "{what} is not valid (no slashes, control characters or drive roots)"
         ));
@@ -2781,6 +2781,7 @@ fn is_repo_rootish(name: &str) -> bool {
 /// so such values never poison the per-repo rollups (#217). A home directory is
 /// "unknown" too: its name is the username.
 fn clean_repo(raw: &str) -> String {
+    let raw = raw.trim();
     let name = repo_from_path(raw);
     if is_home(raw) || is_repo_rootish(&name) || hides_username(&name) {
         "unknown".to_string()
@@ -2831,7 +2832,7 @@ fn is_absolute_path(s: &str) -> bool {
     let s = s.trim();
     let b = s.as_bytes();
     s.starts_with(['/', '\\', '~'])
-        || s.starts_with("file:")
+        || s.to_ascii_lowercase().starts_with("file:")
         || hides_username(s)
         || (b.len() > 2
             && b[0].is_ascii_alphabetic()
