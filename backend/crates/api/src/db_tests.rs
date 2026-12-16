@@ -1627,7 +1627,9 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
         ("file:///Users/moth/secret-client/app", "app"),
         ("/Users/moth", "unknown"),
         ("/Users//moth", "unknown"),
+        ("/Volumes/Old Disk/Users/moth", "unknown"),
         ("/x/~moth", "unknown"),
+        ("/x/-mnt-c-Users-moth-secret-client-app", "unknown"),
         ("/x/-Users-moth-secret-client-app", "unknown"),
         ("C:\\x\\C--Users-moth-secret-client-app", "unknown"),
     ] {
@@ -1684,9 +1686,12 @@ async fn ingest_stores_no_absolute_path_in_any_column() {
             );
         }
 
-        body["session_id"] = path.into();
-        let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), Some(body)).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{path}");
+        for id in [path, "-Users-moth-app"] {
+            body["session_id"] = id.into();
+            let sent = Some(body.clone());
+            let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), sent).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{id}");
+        }
 
         // The other endpoints that store a text the client sends.
         let label = Some(serde_json::json!({ "label": path }));

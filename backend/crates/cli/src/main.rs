@@ -870,7 +870,7 @@ fn hook_session_id(hook: &Value) -> Option<String> {
     hook.get("session_id")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !has_separator(s))
+        .filter(|s| !s.is_empty() && is_plain_id(s))
         .map(str::to_string)
 }
 
@@ -1475,8 +1475,8 @@ fn mcp_tools_call(
     if session_id.is_empty() {
         return mcp_tool_text(id, "error: session_id is required", true);
     }
-    if has_separator(session_id) {
-        return mcp_tool_text(id, "error: session_id must be an id without slashes, not a path", true);
+    if !is_plain_id(session_id) {
+        return mcp_tool_text(id, "error: session_id must be an id, not a path", true);
     }
     let body = desktop_telemetry_body(session_id, &args);
     if post_with_retry(client, api_url, key, &body) {
@@ -1498,9 +1498,9 @@ fn desktop_telemetry_body(session_id: &str, args: &Value) -> Value {
         .filter(|p| !p.is_empty())
         .map(|p| {
             // git only for an absolute local path: a plain name would be looked up
-            // in this process' folder, and `\\\\host` would contact that host.
+            // in this process' folder, and `\\host` would contact that host.
             if Path::new(p).is_absolute() && !p.starts_with("//") && !p.starts_with("\\\\") {
-                resolve_repo(Some(p), &HashMap::new(), &HashMap::new())
+                name_only(&resolve_repo(Some(p), &HashMap::new(), &HashMap::new()))
             } else {
                 name_only(p)
             }
@@ -1795,7 +1795,7 @@ fn parse_transcript_reader<R: BufRead>(reader: R, resolver: &PluginResolver) -> 
         // wins) and the `timestamp` (last wins = real end time); `cwd` is counted
         // so we can pick the dominant git repo a session actually worked in (#109).
         if p.session_id.is_none() {
-            if let Some(s) = v.get("sessionId").and_then(|x| x.as_str()).filter(|s| !has_separator(s)) {
+            if let Some(s) = v.get("sessionId").and_then(|x| x.as_str()).filter(|s| is_plain_id(s)) {
                 p.session_id = Some(s.to_string());
             }
         }
@@ -2032,6 +2032,11 @@ fn has_separator(s: &str) -> bool {
     s.contains(['/', '\\'])
 }
 
+/// A session id that is not a path, in either spelling.
+fn is_plain_id(s: &str) -> bool {
+    !has_separator(s) && !hides_username(s)
+}
+
 /// The user's home directory, or `Users/<name>` / `home/<name>` at a filesystem
 /// root: the last segment is a username, which never leaves the machine. A folder
 /// called `home` deeper down (`/srv/code/home/app`) is an ordinary parent.
@@ -2050,20 +2055,20 @@ fn is_home(path: &str) -> bool {
             || ["mnt", "cygdrive", "var", "usr", "export", "System", "Volumes", "Data"].contains(s)
     };
     let absolute = path.starts_with(['/', '\\']) || segments[0].ends_with(':');
-    let wsl = root.len() == 2 && root[0].to_ascii_lowercase().starts_with("wsl");
+    // `\\wsl$\<distro>` and `/Volumes/<disk>`.
+    let named = root.len() == 2
+        && (root[0].to_ascii_lowercase().starts_with("wsl") || root[0] == "Volumes");
     absolute
         && (parent.eq_ignore_ascii_case("users") || parent.eq_ignore_ascii_case("home"))
-        && (wsl || root.iter().all(is_root))
+        && (named || root.iter().all(is_root))
 }
 
 /// `~name`, or a whole path folded into one name the way Claude Code names its
-/// project folders (`-Users-name-repo`, `C--Users-name-repo`).
+/// project folders (`-Users-name-repo`, `-mnt-c-Users-name-repo`, `C--Users-name-repo`).
 fn hides_username(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    let n = n.split_once("--").filter(|(d, _)| d.len() == 1).map_or(n.as_str(), |(_, r)| r);
-    n.starts_with('~')
-        || ["-users-", "-home-"].iter().any(|p| n.starts_with(p))
-        || (n.len() < name.len() && (n.starts_with("users-") || n.starts_with("home-")))
+    let folded = n.starts_with('-') || n.as_bytes().get(1..3) == Some(b"--");
+    n.starts_with('~') || (folded && (n.contains("-users-") || n.contains("-home-")))
 }
 
 /// PRIVACY: what every name field passes before it is sent. A plain name stays as
@@ -2804,7 +2809,7 @@ mod tests {
 
     /// Paths a sender could be handed. None of them exists as a git repo, and
     /// "moth" stands for the username.
-    const PATHS: [(&str, &str); 13] = [
+    const PATHS: [(&str, &str); 16] = [
         ("/Users/moth/secret-client/app", "app"),
         ("/home/moth/secret-client/app/", "app"),
         ("C:\\Users\\moth\\secret-client\\app", "app"),
@@ -2815,7 +2820,10 @@ mod tests {
         ("/Users//moth", "unknown"),
         ("/mnt/c/Users/moth", "unknown"),
         ("\\\\wsl$\\Ubuntu\\home\\moth", "unknown"),
+        ("/Volumes/Old Disk/Users/moth", "unknown"),
         ("/x/~moth", "unknown"),
+        ("/x/-mnt-c-Users-moth-secret-client-app", "unknown"),
+        ("-Users-moth-secret-client-app", "unknown"),
         ("/x/-Users-moth-secret-client-app", "unknown"),
         ("C:\\x\\C--Users-moth-secret-client-app", "unknown"),
     ];

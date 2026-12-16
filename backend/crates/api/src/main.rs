@@ -548,10 +548,10 @@ async fn ingest(
             "session_id is required".to_string(),
         ));
     }
-    if has_separator(sid) {
+    if has_separator(sid) || hides_username(sid) {
         return Err((
             StatusCode::BAD_REQUEST,
-            "session_id must not contain slashes".to_string(),
+            "session_id must be an id, not a path".to_string(),
         ));
     }
     if t.input_tokens < 0
@@ -1543,9 +1543,15 @@ async fn create_key(
 ) -> Result<(StatusCode, Json<CreatedKey>), (StatusCode, String)> {
     let (user_id, _) = auth_supabase_user(&st, &headers).await?;
 
-    // Typed by the user and shown only to them, but a path has no place here
-    // either (#349).
-    let label = req.label.as_deref().map(clean_name);
+    // Typed by the user: kept as it is ("work / laptop"), unless it is an
+    // absolute path (#349).
+    let label = req.label.map(|l| {
+        if is_absolute_path(&l) {
+            clean_repo(&l)
+        } else {
+            l
+        }
+    });
 
     // Full secret is returned ONCE; only its hash + display prefix are stored.
     let key = format!("tm_{}", uuid::Uuid::new_v4().simple());
@@ -2804,23 +2810,33 @@ fn is_home(path: &str) -> bool {
             .contains(s)
     };
     let absolute = path.starts_with(['/', '\\']) || segments[0].ends_with(':');
-    let wsl = root.len() == 2 && root[0].to_ascii_lowercase().starts_with("wsl");
+    // `\\wsl$\<distro>` and `/Volumes/<disk>`.
+    let named = root.len() == 2
+        && (root[0].to_ascii_lowercase().starts_with("wsl") || root[0] == "Volumes");
     absolute
         && (parent.eq_ignore_ascii_case("users") || parent.eq_ignore_ascii_case("home"))
-        && (wsl || root.iter().all(is_root))
+        && (named || root.iter().all(is_root))
 }
 
 /// `~name`, or a whole path folded into one name the way Claude Code names its
-/// project folders (`-Users-name-repo`, `C--Users-name-repo`).
+/// project folders (`-Users-name-repo`, `-mnt-c-Users-name-repo`, `C--Users-name-repo`).
 fn hides_username(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    let n = n
-        .split_once("--")
-        .filter(|(d, _)| d.len() == 1)
-        .map_or(n.as_str(), |(_, r)| r);
-    n.starts_with('~')
-        || ["-users-", "-home-"].iter().any(|p| n.starts_with(p))
-        || (n.len() < name.len() && (n.starts_with("users-") || n.starts_with("home-")))
+    let folded = n.starts_with('-') || n.as_bytes().get(1..3) == Some(b"--");
+    n.starts_with('~') || (folded && (n.contains("-users-") || n.contains("-home-")))
+}
+
+/// POSIX, `~/`, UNC, drive (`C:\`) or `file:` path.
+fn is_absolute_path(s: &str) -> bool {
+    let s = s.trim();
+    let b = s.as_bytes();
+    s.starts_with(['/', '\\', '~'])
+        || s.starts_with("file:")
+        || hides_username(s)
+        || (b.len() > 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
 }
 
 /// `clean_repo` for fields that are not a repo (model, source, hook and MCP
@@ -3101,6 +3117,9 @@ mod tests {
         assert_eq!(clean_repo("C:\\Users\\moth\\"), "unknown");
         assert_eq!(clean_repo("/srv/code/home/app"), "app");
         assert_eq!(clean_repo("home-assistant"), "home-assistant");
+        // A label is free text; only an absolute path is one.
+        assert!(!is_absolute_path("work / laptop"));
+        assert!(!is_absolute_path("n/a"));
         // Drive/fs roots and path-like junk are coerced to "unknown".
         assert_eq!(clean_repo("D:\\"), "unknown");
         assert_eq!(clean_repo("C:"), "unknown");
