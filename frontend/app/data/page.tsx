@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 
 // Single source of truth for this page: telemetry_body() and, for Claude Desktop,
 // desktop_telemetry_body() in backend/crates/cli/src/main.rs. If a field is added
-// there, add it here.
+// there, add it here and to both languages of app/[locale]/datenschutz/page.tsx.
 const SENT: { field: string; note: string }[] = [
   { field: "session id", note: "random id of the session, used to de-duplicate. In Claude Desktop, an id Claude picks" },
   { field: "repo name", note: "basename only, e.g. \"tokenmoth\", never the absolute path. Outside a git repo, the folder's name. Claude Desktop sessions send \"Claude Desktop\" and, if Claude names one, the project" },
@@ -27,6 +27,7 @@ const SENT: { field: string; note: string }[] = [
   { field: "counting version", note: "a number for how the CLI counted, so old estimates can be told apart" },
   { field: "end time", note: "sent by tokenmoth backfill for earlier sessions. For a live report our server records the time" },
   { field: "CLI version", note: "version of the TokenMoth CLI, e.g. \"0.1.9\", to see which versions are in use" },
+  { field: "repo groups", note: "not part of the summary: only when you run tokenmoth group, the group's name and the repo names in it" },
   { field: "source", note: "Claude Desktop sessions only: the fixed value \"desktop_mcp\"" },
 ];
 

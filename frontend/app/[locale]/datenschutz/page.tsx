@@ -79,8 +79,8 @@ function En() {
       </p>
       <h3>b) Usage / telemetry data</h3>
       <p>
-        TokenMoth records metrics about your use of Claude Code and, if you set up our tool there,
-        Claude Desktop. The TokenMoth CLI on your computer sends them to our API with your API key.
+        TokenMoth records metrics about your use of Claude Code. If you set up our tool in Claude
+        Desktop, it also records metrics about your use of Claude Desktop. The TokenMoth CLI on your computer sends them to our API with your API key.
         It does so in three ways:
       </p>
       <ul>
@@ -103,19 +103,22 @@ function En() {
         <li>the name of the repository or, outside a Git repository, of the folder</li>
         <li>the names of the models used</li>
         <li>
-          token counts in total, per model and per turn, split by subagent use, fast mode, prompt size
-          and cache type
+          token counts in total and per turn, and per model split by subagent use, fast mode, prompt
+          size and cache type
         </li>
         <li>the number of turns and the size of the first request</li>
         <li>the names of hooks and plugins, with their estimated token overhead</li>
-        <li>the names of the MCP servers, with the number of calls to each</li>
+        <li>
+          the names of the MCP servers Claude Code has loaded in the project, even if the session did
+          not use them, and the number of calls per server
+        </li>
         <li>the version of the TokenMoth CLI and of its counting method</li>
         <li>for earlier sessions, the time they ended (otherwise our server records the time)</li>
       </ul>
       <p>
         The Claude Desktop tool sends the session ID, token counts in total, the model name, the
         project or folder name if Claude gives one, a fixed label for Claude Desktop and the CLI
-        version. Our server calculates the estimated cost from this data. If you merge repositories
+        version. Our server records the time. It also calculates the estimated cost from this data. If you merge repositories
         into a group, in the dashboard or with <code>tokenmoth group</code>, we also store the
         group&apos;s name and its repositories.
       </p>
@@ -234,8 +237,8 @@ function De() {
       </p>
       <h3>b) Nutzungs-/Telemetriedaten</h3>
       <p>
-        TokenMoth erfasst Kennzahlen zu deiner Nutzung von Claude Code und, wenn du unser Tool dort
-        einrichtest, von Claude Desktop. Die TokenMoth-CLI auf deinem Computer sendet sie mit deinem
+        TokenMoth erfasst Kennzahlen zu deiner Nutzung von Claude Code. Wenn du unser Tool in Claude
+        Desktop einrichtest, erfasst es auch Kennzahlen zu deiner Nutzung von Claude Desktop. Die TokenMoth-CLI auf deinem Computer sendet sie mit deinem
         API-Schlüssel an unsere API. Das geschieht auf drei Wegen:
       </p>
       <ul>
@@ -258,12 +261,15 @@ function De() {
         <li>den Namen des Repositorys oder, außerhalb eines Git-Repositorys, des Ordners</li>
         <li>die Namen der verwendeten Modelle</li>
         <li>
-          Token-Anzahlen insgesamt, pro Modell und pro Turn, aufgeteilt nach Subagent-Nutzung, Fast
-          Mode, Prompt-Größe und Cache-Art
+          Token-Anzahlen insgesamt und pro Turn sowie pro Modell, dort aufgeteilt nach
+          Subagent-Nutzung, Fast Mode, Prompt-Größe und Cache-Art
         </li>
         <li>die Anzahl der Turns und die Größe der ersten Anfrage</li>
         <li>die Namen von Hooks und Plugins mit ihrem geschätzten Token-Overhead</li>
-        <li>die Namen der MCP-Server mit der Anzahl der Aufrufe</li>
+        <li>
+          die Namen der MCP-Server, die Claude Code im Projekt geladen hat, auch wenn die Session sie
+          nicht genutzt hat, und die Anzahl der Aufrufe je Server
+        </li>
         <li>die Version der TokenMoth-CLI und ihrer Zählweise</li>
         <li>
           bei früheren Sessions den Zeitpunkt, an dem sie endeten (sonst hält unser Server den
@@ -273,9 +279,9 @@ function De() {
       <p>
         Das Tool für Claude Desktop sendet die Session-ID, Token-Anzahlen insgesamt, den Modellnamen,
         den Projekt- oder Ordnernamen, falls Claude einen angibt, eine feste Kennzeichnung für Claude
-        Desktop und die CLI-Version. Die geschätzten Kosten berechnet unser Server aus diesen Daten.
-        Fasst du Repositorys zu einer Gruppe zusammen, im Dashboard oder mit{" "}
-        <code>tokenmoth group</code>, speichern wir auch den Namen der Gruppe und ihre Repositorys.
+        Desktop und die CLI-Version. Den Zeitpunkt hält unser Server fest. Er berechnet aus diesen
+        Daten auch die geschätzten Kosten. Fasst du Repositories zu einer Gruppe zusammen, im Dashboard oder mit{" "}
+        <code>tokenmoth group</code>, speichern wir auch den Namen der Gruppe und ihre Repositories.
       </p>
       <p>
         <strong>Transcripts/Quellcode-Inhalte werden nicht übertragen.</strong> Rechtsgrundlage:
