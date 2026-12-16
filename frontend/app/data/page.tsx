@@ -19,13 +19,13 @@ const SENT: { field: string; note: string }[] = [
   { field: "token counts", note: "input, output, cache read and cache creation, as plain integers" },
   { field: "hook overhead", note: "total + per-hook token cost; includes hook/plugin names" },
   { field: "MCP servers", note: "server names + call counts; no arguments, no results" },
-  { field: "turn series", note: "token counts per turn (downsampled), for the session chart" },
+  { field: "turn series", note: "token counts per turn (downsampled), the number of turns and the size of the first request, for the session chart" },
   {
     field: "usage split",
     note: "the token counts per model, split by main thread or subagent, fast mode, prompts over 100k tokens and cache lifetime",
   },
   { field: "counting version", note: "a number for how the CLI counted, so old estimates can be told apart" },
-  { field: "end time", note: "when the session ended" },
+  { field: "end time", note: "sent by tokenmoth backfill for earlier sessions. For a live report our server records the time" },
   { field: "CLI version", note: "version of the TokenMoth CLI, e.g. \"0.1.9\", to see which versions are in use" },
   { field: "source", note: "Claude Desktop sessions only: the fixed value \"desktop_mcp\"" },
 ];
