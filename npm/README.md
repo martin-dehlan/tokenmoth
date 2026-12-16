@@ -27,6 +27,11 @@ tokenmoth backfill --api-url https://api.tokenmoth.com
 # --repo <name> to import a single repo · --dry-run to preview · --since <date>
 ```
 
+Versions up to 0.1.9 counted some responses more than once and left subagents out.
+After updating, run the same command once: it reads your whole history again and
+replaces each session. Sessions whose transcript is gone stay marked as an old
+estimate in the dashboard.
+
 ### Claude Desktop (MCP server)
 
 Track **Claude Desktop** sessions too by adding tokenmoth as an MCP server in

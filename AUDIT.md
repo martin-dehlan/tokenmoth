@@ -27,6 +27,25 @@ message has a `message.usage` object with the four counts.
 **Correction:** `tokenmoth report` reads `transcript_path`, sums `usage` across
 messages, then POSTs the aggregate. The hook payload is *not* forwarded verbatim.
 
+**Correction 2 (#344):** summing every line is wrong in three ways, all fixed since
+counting version 2:
+
+- One response spans several transcript lines (one per content block), each with the
+  same `usage`. `usage` is kept once per `message.id`, across all files of the session.
+- Subagents write their own files, `<session id>/subagents/agent-*.jsonl` beside the
+  main transcript (older versions: `agent-*.jsonl` in the project folder, or
+  `isSidechain` lines in the main file). They are read with their session and stay
+  separable (`usage_buckets[].subagent`). Per-turn data covers the main thread only.
+- Prices depend on the model **version**, cache lifetime, fast mode and, for some
+  models, prompt size. The table with its source and date is
+  `backend/crates/api/src/pricing.rs`; an unlisted version uses the newest listed one
+  of its family, an unknown family the newest Opus, and the dashboard says so. Batch
+  and US-only inference prices are not applied.
+
+Summaries without `counting_version` (CLI up to 0.1.9) are stored as version 1 and shown
+as old estimates. `tokenmoth backfill` replaces them while the transcript still exists; a
+row never goes back to a lower version.
+
 ## Finding 2 — "Zero latency guaranteed" is false 🔴
 
 - `SessionEnd` fires at shutdown — it is **not** in the interactive typing loop, so
