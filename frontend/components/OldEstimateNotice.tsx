@@ -1,10 +1,12 @@
-import BackfillCommand from "@/components/BackfillCommand";
+import CommandLine from "@/components/CommandLine";
 import { publicEnv } from "@/lib/env.public";
+import { recountCommands } from "@/lib/install";
 
 // Shown while the window holds sessions an older CLI counted (#344): says what is
-// off and hands over the command that counts them again.
+// off and hands over the commands that count them again.
 export default function OldEstimateNotice({ sessions }: { sessions: number }) {
   const one = sessions === 1;
+  const [update, importAgain] = recountCommands(publicEnv.apiUrl);
   return (
     <section
       aria-label="old estimates"
@@ -19,13 +21,21 @@ export default function OldEstimateNotice({ sessions }: { sessions: number }) {
       </p>
       <details className="mt-2">
         <summary className="cursor-pointer text-ink">Count again from your transcripts</summary>
-        <p className="mt-3">
-          This updates the CLI and its hooks, then imports your history again. When it asks for a
-          key, press Enter to keep the saved one.
-        </p>
-        <div className="mt-3">
-          <BackfillCommand apiUrl={publicEnv.apiUrl} updateFirst />
-        </div>
+        <p className="mt-3">Run both on each machine you use Claude Code on, in this order.</p>
+        <ol className="mt-3 list-inside list-decimal space-y-3">
+          <li>
+            Update the CLI and its hooks. When it asks for a key, press Enter to keep the saved one.
+            <div className="mt-2">
+              <CommandLine command={update} />
+            </div>
+          </li>
+          <li>
+            Import your history again.
+            <div className="mt-2">
+              <CommandLine command={importAgain} />
+            </div>
+          </li>
+        </ol>
         <p className="mt-3 text-faint">
           Each session is replaced, never added twice. Sessions whose transcript is no longer on
           your machine cannot be counted again and stay marked.

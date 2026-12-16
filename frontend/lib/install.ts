@@ -57,10 +57,11 @@ export function backfillCommand(method: Method, apiUrl: string): string {
 }
 
 // For sessions an older CLI counted (#344). Setup comes first: it points the hooks
-// at the new version, else the old one keeps sending old estimates. One line,
-// because setup reads the key from the terminal and would swallow a second one.
-export function recountCommand(apiUrl: string): string {
-  return `${installSequence("npm", "macos", `--api-url ${apiUrl}`)[0]} && ${backfillCommand("npm", apiUrl)}`;
+// at the new version, else the old one keeps sending old estimates. npm commands
+// are the same on every OS.
+export function recountCommands(apiUrl: string): [update: string, importAgain: string] {
+  const [update] = installSequence("npm", "macos", `--api-url ${apiUrl}`);
+  return [update, backfillCommand("npm", apiUrl)];
 }
 
 // Short caption shown under the install block. Only the script path has caveats

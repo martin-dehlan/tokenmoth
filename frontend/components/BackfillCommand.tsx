@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { backfillCommand, recountCommand, type Method } from "@/lib/install";
+import { backfillCommand, type Method } from "@/lib/install";
 import CopyIconButton from "@/components/CopyIconButton";
 
 // Copyable "import past sessions" command. The web app can't run the CLI, so —
@@ -11,15 +11,13 @@ import CopyIconButton from "@/components/CopyIconButton";
 export default function BackfillCommand({
   apiUrl,
   method = "npm",
-  updateFirst = false,
 }: {
   apiUrl: string;
   method?: Method;
-  updateFirst?: boolean; // also move the hooks to the newest CLI (#344)
 }) {
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const cmd = updateFirst ? recountCommand(apiUrl) : backfillCommand(method, apiUrl);
+  const cmd = backfillCommand(method, apiUrl);
 
   async function copy() {
     try {
