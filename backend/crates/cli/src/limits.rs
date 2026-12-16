@@ -234,13 +234,14 @@ pub fn refresh(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<boo
     if !status_command(root).is_some_and(is_ours) {
         return Ok(false);
     }
-    let before = root.clone();
-    install(root, bin, Some(state.clone()))?;
+    // First, even if the status line can't move: `setup` has saved the new server's key.
     if state.api_url != api_url {
         state.api_url = api_url.to_string();
         write_state(&state)?;
         println!("⚠ limits per repo now go to {api_url}; turn them on there: tokenmoth limits on --api-url {api_url}");
     }
+    let before = root.clone();
+    install(root, bin, Some(state))?;
     Ok(*root != before)
 }
 
