@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// skills@c6f9609 (managed by skills/sync.sh, edit it there)
+// skills@b3cdd01 (managed by skills/sync.sh, edit it there)
 // check_web_release.mjs: release gates a web app can check without the host or the database.
 // It scans the whole app, not the diff: existing debt shows on every run until it is fixed.
 //
@@ -45,6 +45,12 @@
 //      examples: the usual names and every such file at the app root. The CLI uploads the working tree and
 //      reads only that file, not .gitignore. In a monorepo the file that counts sits in the folder
 //      the project deploys (its Root Directory): run the check from there.
+//      With a Playwright config at any depth it also ignores what a run leaves behind with session
+//      cookies in it: e2e/.auth, test-results and playwright-report next to each config (and in the
+//      folder of its package.json), and the whole folder (not just the named file) of every storageState path that is a literal in
+//      the config, a *.setup.ts or a global-setup.ts (a const or a path.join of literals too). A
+//      path the check cannot read (built by a helper, a state written by other code) is a warning:
+//      check its folder by hand.
 //   5. package.json has a "prebuild" (or "build") script that runs the client env check
 //      (check_web_release.mjs --client-env, or check_env.py --process-env): `npm run build` then
 //      stops before a secret in a NEXT_PUBLIC_ value from the host is inlined into the client.
@@ -570,7 +576,137 @@ if (!exPath) {
   }
 }
 
-// 4: the CLI upload leaves env files out
+// 4: the CLI upload leaves env files and saved e2e sessions out
+// .vercelignore has gitignore rules: the last match wins, and nothing below an ignored folder
+// comes back. Returns a test for a file path relative to the app root.
+function ignoreMatcher(text) {
+  const rules = [];
+  for (let line of text.split(/\r?\n/)) {
+    line = line.replace(/(?<!\\)\s+$/, "");
+    if (!line || line.startsWith("#")) continue;
+    const neg = line.startsWith("!");
+    let pat = neg ? line.slice(1) : line;
+    const dirOnly = pat.endsWith("/");
+    if (dirOnly) pat = pat.slice(0, -1);
+    const anchored = pat.includes("/");
+    pat = pat.replace(/^\//, "");
+    const lit = (c) => c.replace(/[.+^${}()|[\]\\*?/]/g, "\\$&");
+    const body = pat.replace(/\\(.)|(^|(?<=\/)|\/)\*\*(?=\/|$)(\/?)|(\[[!^])|([.+^${}()|])|(\*+)|\?/g, (m, esc, lead, tail, cls, sym, star) => {
+      if (esc) return lit(esc);
+      if (lead !== undefined) return lead + (tail ? "(?:.*/)?" : ".+");
+      return cls ? "[^/" : sym ? lit(sym) : star ? "[^/]*" : "[^/]";
+    });
+    try { rules.push({ neg, dirOnly, rx: new RegExp(`^${anchored ? "" : "(?:.*/)?"}${body}$`) }); } catch { /* a malformed [class]: git ignores the line too */ }
+  }
+  return (file) => {
+    const parts = file.split("/");
+    for (let i = 1; i <= parts.length; i++) {
+      const p = parts.slice(0, i).join("/"), isDir = i < parts.length;
+      if (rules.reduce((hit, r) => ((isDir || !r.dirOnly) && r.rx.test(p) ? !r.neg : hit), false)) return true;
+    }
+    return false;
+  };
+}
+
+// The path an expression at the start of `text` names, when it is made of literals: "x", `x/${y}`
+// (its folder), path.join(__dirname, "x"), or a const with one of these, also an imported one.
+// { path, folder } (folder: only the folder is known), or null.
+function literalPath(text, file, base, depth = 0) {
+  const cut = (p, folder) => (folder ? { path: p.slice(0, p.lastIndexOf("/") + 1), folder } : { path: p, folder });
+  const lit = (t) => {
+    const m = t.match(/^(?:"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`)\s*(\+?)/);
+    if (!m) return null;
+    const raw = m[1] ?? m[2] ?? m[3];
+    const dyn = m[3] !== undefined && raw.includes("${");
+    const open = dyn || m[4] === "+"; // the rest is computed
+    const r = cut(dyn ? raw.slice(0, raw.indexOf("${")) : raw, open || raw.endsWith("/"));
+    return r.path ? { ...r, open } : null;
+  };
+  const one = lit(text);
+  if (one) return { path: resolve(base, one.path), folder: one.folder };
+  const join_ = text.match(/^(?:[\w$]+\.)?(join|resolve)\(((?:[^()]|\(\))*)\)/);
+  if (join_) {
+    const args = join_[2].split(",").map((x) => x.trim()).filter(Boolean);
+    let from = null;
+    if (/^(__dirname|import\.meta\.dirname)$/.test(args[0])) { from = dirname(file); args.shift(); }
+    else if (args[0] === "process.cwd()") { from = base; args.shift(); }
+    let folder = false;
+    const segs = [];
+    for (const arg of args) {
+      const l = lit(arg);
+      if (l) segs.push(l.path);
+      folder = !l || l.folder; // a trailing slash means a folder on the last part only
+      if (!l || l.open) break;
+    }
+    if (!segs.length) return null;
+    // join keeps a leading slash below its first part, resolve restarts at the disk root there
+    if (join_[1] === "resolve") return { path: resolve(from ?? base, ...segs), folder };
+    return { path: from ? resolve(join(from, ...segs)) : resolve(base, join(...segs)), folder };
+  }
+  const id = text.match(/^([\w$]+)\s*(?=[,;})\n]|$)/)?.[1];
+  if (!id || depth > 3) return null;
+  const { code } = source(file);
+  const decl = code.match(new RegExp(`(?<![\\w$.])(?:const|let|var)\\s+${esc(id)}\\s*(?::[^=\\n]+)?=\\s*`));
+  if (decl) return literalPath(code.slice(decl.index + decl[0].length), file, base, depth + 1);
+  for (const m of code.matchAll(/\bimport\s*\{([^{}]*)\}\s*from\s*["']([^"']+)["']/g)) {
+    const orig = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)).find(([o, l = o]) => l === id)?.[0];
+    const target = orig && resolveImport(file, m[2]);
+    if (target) return literalPath(orig, target, base, depth + 1);
+  }
+  return null;
+}
+
+// what a Playwright run leaves in the tree with session cookies in it: { path, probe, usual },
+// probe being a file in that folder
+function sessionPaths() {
+  const all = walkAll(root);
+  const name = (f) => f.split(sep).pop();
+  const configs = all.filter((f) => /^playwright[\w.-]*\.config[\w.-]*\.[cm]?[jt]sx?$/.test(name(f)));
+  if (!configs.length) return [];
+  const out = new Map();
+  const add = (abs, probe, usual) => {
+    const path = rel(abs);
+    const file = probe ? `${path}/${probe}` : path;
+    if (path && !path.startsWith("../") && !isAbsolute(path) && !out.has(file)) out.set(file, { path, probe: file, usual });
+  };
+  // Playwright's default output folders sit next to the nearest package.json, and a relative
+  // storageState path is read from the folder the run starts in, normally the same one
+  const packageDir = (f) => {
+    for (let d = dirname(f); ; d = dirname(d)) if (d === root || existsSync(join(d, "package.json"))) return d;
+  };
+  for (const c of configs) {
+    const own = dirname(c);
+    for (const d of new Set([own, packageDir(c)])) {
+      add(join(name(d) === "e2e" && d !== root ? dirname(d) : d, "e2e", ".auth"), "state.json", true);
+      add(join(d, "test-results"), "trace.zip", true);
+      add(join(d, "playwright-report"), "index.html", true);
+    }
+  }
+  // a folder that also holds code or a config is not the state's own: there the file counts
+  const shared = (dir) => dir === root || configs.some((c) => c.startsWith(dir + sep)) || all.some((f) => dirname(f) === dir && CODE.test(f));
+  for (const f of all.filter((x) => configs.includes(x) || /\.setup\.[cm]?[jt]sx?$|^global[-_.]?setup\.[cm]?[jt]sx?$/i.test(name(x)))) {
+    const { code, bare } = source(f);
+    for (const m of code.matchAll(/(?<![\w$])storageState(?:["']?\s*:\s*|\s*\(\s*\{[^{}]*?\bpath\b(?:["']?\s*:\s*|\s*(?=[,}]))|\s*\(|(?=\s*[,}]))/g)) {
+      const mark = m[0].search(/[:(]/); // a quoted key is a string itself, its colon is not
+      if (bare[m.index + Math.max(mark, 0)] === " ") continue; // inside a string
+      const call = m[0].endsWith("("); // storageState(), storageState(opts): other code may write it
+      // the shorthands { storageState } and storageState({ path }) name a const
+      const shorthand = m[0] === "storageState" ? "storageState" : /path\s*$/.test(m[0]) ? "path" : null;
+      const value = shorthand ?? code.slice(m.index + m[0].length);
+      if (!call && /^(undefined|null|string)\b|^\{/.test(value)) continue; // no file
+      const at = `${rel(f)}:${code.slice(0, m.index).split("\n").length}`;
+      const hit = call ? null : literalPath(value, f, packageDir(f));
+      if (!hit) { warn(`${at}: storageState path is not a literal → check by hand that .vercelignore ignores its folder`); continue; }
+      const dir = hit.folder ? hit.path : dirname(hit.path);
+      if (!shared(dir)) {
+        add(dir, "state.json", false);
+        if (!hit.folder) add(dir, hit.path.slice(dir.length + 1), false);
+      } else if (hit.folder) warn(`${at}: saves storageState files with computed names in ${rel(dir) || "the app root"}, beside code → save them in e2e/.auth, or check by hand that .vercelignore ignores them`);
+      else add(hit.path, "", false);
+    }
+  }
+  return [...out.values()];
+}
 const toolsEx = readText(join(root, ".env.tools.example"));
 const vercelApp = existsSync(vj) || typedConfig || isFile(join(root, ".vercel", "project.json")) || /^\s*(?:export\s+)?VERCEL_TOKEN\s*=/m.test(toolsEx ?? "");
 if (vercelApp) {
@@ -579,27 +715,18 @@ if (vercelApp) {
   if (ignore === null) {
     errors.push(`.vercelignore: missing, so \`vercel deploy\` uploads .env and .env.tools → ${fix}`);
   } else {
-    // gitignore rules that can match a file at the app root; the last match wins
-    const rules = [];
-    for (let line of ignore.split(/\r?\n/)) {
-      line = line.replace(/(?<!\\)\s+$/, "");
-      if (!line || line.startsWith("#")) continue;
-      const neg = line.startsWith("!");
-      let pat = neg ? line.slice(1) : line;
-      if (pat.endsWith("/")) continue; // a folder rule
-      pat = pat.replace(/^\//, "").replace(/^(\*\*\/)+/, "");
-      if (pat.includes("/")) continue; // a path below the root
-      const lit = (c) => c.replace(/[.+^${}()|[\]\\*?]/g, "\\$&");
-      try {
-        rules.push({ neg, rx: new RegExp("^" + pat.replace(/\\(.)|(\[!)|([.+^${}()|])|(\*)|\?/g, (m, esc, neg, sym, star) => (esc ? lit(esc) : neg ? "[^" : sym ? lit(sym) : star ? "[^/]*" : "[^/]")) + "$") });
-      } catch { /* a malformed [class]: git ignores the line too */ }
-    }
-    const ignored = (f) => rules.reduce((hit, r) => (r.rx.test(f) ? !r.neg : hit), false);
+    const ignored = ignoreMatcher(ignore);
     // the usual names, and every env file that is there now (examples excepted)
     let present = [];
     try { present = readdirSync(root, { withFileTypes: true }).filter((e) => !e.isDirectory() && /^\.env(\.|$)/.test(e.name) && !/\.example$/.test(e.name)).map((e) => e.name); } catch { /* unreadable root */ }
     const leak = [...new Set([".env", ".env.local", ".env.tools", ".env.production", ".env.e2e", ...present])].filter((f) => !ignored(f));
     if (leak.length) errors.push(`.vercelignore: does not ignore ${leak.join(", ")} (do not rely on the CLI's defaults) → ignore .env and .env.* (keep only the *.example files), or ${fix}`);
+    const named = new Set();
+    for (const { path, probe, usual } of sessionPaths()) {
+      if (ignored(probe) || named.has(path)) continue;
+      named.add(path);
+      errors.push(`.vercelignore: does not ignore ${path} (holds the e2e session cookies) → ${usual ? "add the lines from templates/secrets/vercelignore.txt of the skills repo" : `add /${path}`}`);
+    }
   }
 }
 

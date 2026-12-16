@@ -151,6 +151,7 @@ cd frontend && node ../scripts/check_web_ui_rules.mjs origin/main   # UI tokens,
 cd frontend && node ../scripts/check_web_release.mjs                # env names listed in .env.example
 cd frontend && node ../scripts/check_web_layers.mjs --all --env-module lib/env.ts --env-module lib/env.public.ts   # client/server boundary, env reads only in the env modules
 python3 scripts/check_env.py --tree --process-env  # repo root: no secret in a NEXT_PUBLIC_ value or a script's output (every app folder + root files)
+bash scripts/check_design_md.sh origin/main       # repo root: a new page or token change has a DESIGN.md
 python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
 python3 scripts/check_prices.py <built page.html>                 # same time, every language: TokenMoth sells nothing (store/facts.json "plans": []), so any price, plan or trial claim fails
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)

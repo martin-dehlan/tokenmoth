@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@eb445e2 (managed by skills/sync.sh, edit it there)
+# skills@b3cdd01 (managed by skills/sync.sh, edit it there)
 # PreToolUse (Bash, if Bash(*gh*)): block `gh pr create` (and `gh pr new`, `gh -R o/r pr create`,
 # `gh pr -R o/r create`) until pr-reviewer has reviewed the commit that becomes the PR.
 #
@@ -57,6 +57,10 @@
 # be run by a later separate command, or by git config or hooks set earlier (`git config
 # core.fsmonitor 'sh n.md'` in one call, then `cat > n.md` and `git status` in the next); no rule
 # that reads one input can close this, and main has the same gap with any obfuscated text.
+# Also not seen as a call: a redirect between gh, pr and create whose target nests quotes in a
+# quoted "$(...)" with a blank, nests parens more than two deep, or holds a blank between escaped
+# quotes inside a quoted command (bash -c "gh 2>\"a b\" pr create"). The same holds for git and its
+# verb. The arguments of a call end inside a >(...) that nests parens more than two deep.
 # Accepted false denies: a git verb or `gh pr create` in a comment, in prose next to any other
 # command, in a variant of a listed shape (`{ cat; } <<X`, `env A=1 cat`, `grep ... | head`,
 # `cat > f.sh`, an unquoted delimiter `<<EOF`, a flag not on the list, a glob, a "$(cat <<'X'" body
@@ -77,14 +81,14 @@ input=$(cat)
 case "$input" in *pr*) ;; *) exit 0 ;; esac
 case "$input" in *create*|*new*) ;; *) exit 0 ;; esac
 # The filter also sends github or "right new prompt": go on only when the command field holds gh
-# or gh.exe before a blank or a backslash (anything may come before it: a heredoc line `Xgh` runs
-# gh), and pr and create or new as words. Each tested on its own (one regex each, no order:
-# linear); a word may follow a JSON-escaped blank (\n, \t, \r, \f). Not the whole input: its
+# or gh.exe before a blank, a backslash or a redirect (gh>f pr create; anything may come before
+# it: a heredoc line `Xgh` runs gh), and pr and create or new as words. Each tested on its own (one
+# regex each, no order: linear); a word may follow a JSON-escaped blank (\n, \t, \r, \f). Not the whole input: its
 # transcript_path holds "projects" and its description any prose. No command field: Python reads it.
 re_cmd='"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)"'
 if [[ $input =~ $re_cmd ]]; then
   cmd=${BASH_REMATCH[1]} pre='(^|[^[:alnum:]_]|\\[ntrf])'
-  re_gh='gh(\.exe)?([[:space:]\\]|$)' re_pr="${pre}pr([^[:alnum:]_.-]|\$)" re_cn="${pre}(create|new)([^[:alnum:]_-]|\$)"
+  re_gh='gh(\.exe)?([[:space:]\\<>&]|$)' re_pr="${pre}pr([^[:alnum:]_.-]|\$)" re_cn="${pre}(create|new)([^[:alnum:]_-]|\$)"
   [[ $cmd =~ $re_gh && $cmd =~ $re_pr && $cmd =~ $re_cn ]] || exit 0
 fi
 py=python3; case "$(command -v python3)" in ""|*/WindowsApps/*) py=python ;; esac   # Windows: python3 is a Store stub
@@ -398,23 +402,88 @@ try:
 except Stop:
     pass   # the whole input is code
 code = "".join(code).replace("\\\r\n", "   ").replace("\\\n", "  ")   # a line continuation, as main
-# gh (bare or by path), flags (-R o/r, --repo=o/r), `pr`, flags again, then `create` or its alias `new`
-flags = r"(?:\s+(?:-R|--repo)(?:=|\s+)\S+|\s+-(?!R\b|-repo\b)[\w-]+(?:=\S+)?)*"   # disjoint: no backtracking blow-up
-calls = list(re.finditer(r"(?<![\w./~-])(?:[\w.~-]*/)*gh(?:\.exe)?" + flags + r"\s+pr" + flags + r"\s+(?:create|new)(?![\w-])", code))
 # The override counts for the gh call it stands in front of, not for another command in the line.
 # Only the 400 characters before each call are searched: the whole prefix per call was quadratic.
 skip = re.compile(r"(?<![^\s;&|(])SKIP_PR_REVIEW=1\s+(?:\w+=\S*\s+)*$")
-calls = [m for m in calls if not skip.search(code, max(0, m.start() - 400), m.start())]
+# gh (bare or by path), flags (-R o/r, --repo=o/r), `pr`, flags again, then `create` or its alias `new`.
+# A redirect may stand between them, also glued to the word before (gh>/dev/null pr create). Its
+# target is one shell word (quotes, ${...}, (...) and `...` in it may hold blanks) and ends at ; & |;
+# after a bare operator (2> f, >& f, zsh's >! f) it is the next word. Where a text reads two ways,
+# both are followed, and every gh that reaches a create counts: none can hide a later one.
+GH = re.compile(r"(?<![\w./~-])(?:[\w.~-]*/)*gh(?:\.exe)?")
+PART = (r"(?:\$'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|'[^']*'|`[^`]*`|\$\{[^{}]*\}"
+        r"|\((?:[^()]|\([^()]*\))*\)|\\.|[^\s\"'`()\\<>;&|])+")
+VALUE, REDIRECT = re.compile(r"\s+" + PART), re.compile(r"(?:\s+(?:\d+|\{\w+\})?)?&?[<>]+[&|]?!?(?:" + PART + r")?")
+FLAGS = [re.compile(x) for x in (
+    r"\s+(?:-R|--repo)(?:=|\s+)\S+", r"\s+-(?!R\b|-repo\b)[\w-]+(?:=\S+)?",   # its value to the next blank
+    r"\s+(?:-R|--repo)(?:=|\s+)[^\s<>&]+", r"\s+-(?!R\b|-repo\b)[\w-]+=[^\s<>&]+",   # or to a redirect
+    r"\s+-R" + PART, r"\s+-R[^\s<>&]+")]   # -Ro/r: the value glued to the shorthand
+REPO = re.compile(r"\s+(?:-R|--repo)(?=[\s<>&])")   # its value may come after a redirect
+BARE = re.compile(r"[<>][&|]?!?$")
+PR, CREATE = re.compile(r"\s+pr"), re.compile(r"\s+(?:create|new)(?![\w-])")
+class Call:
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+    def start(self):
+        return self.a
+    def end(self):
+        return self.b
+def walk(s, head, words, flags, wait, again):
+    # yields (head match, match of the last word) for each head whose flags and redirects lead
+    # through words. A position is walked once per state, so long chains stay linear; with again,
+    # the next head walks anew after one that got through
+    seen, walked = set(), 0
+    for g in head.finditer(s):
+        hit = False
+        todo = [(g.end(), 0, False)]   # (position, words read, a flag waits for its value)
+        while todo:
+            at = i, k, value = todo.pop()
+            if at in seen:
+                continue
+            seen.add(at)
+            walked += 1
+            if walked > 200000:   # calls the override drops do not count below: bound the work too
+                out("toolong", "")
+            m = None if value else words[k].match(s, i)
+            if m and k == len(words) - 1:
+                hit = True
+                yield g, m
+                continue   # another reading may reach another create, with another --head
+            if m:
+                todo.append((m.end(), k + 1, False))
+            steps = [(REDIRECT, value)]
+            if value:
+                steps.append((VALUE, False))
+            else:
+                steps += [(f, False) for f in flags] + [(wait, True)]
+            if BARE.search(s, max(0, i - 3), i):
+                steps.append((VALUE, value))   # the target of a bare operator
+            todo += [(x.end(), k, v) for x, v in ((t.match(s, i), v) for t, v in steps) if x]
+        if hit and again:
+            seen.clear()
+def ghcalls(s):
+    found = []
+    for g, m in walk(s, GH, (PR, CREATE), FLAGS, REPO, True):
+        if not skip.search(s, max(0, g.start() - 400), g.start()):
+            found.append(Call(g.start(), m.end()))
+        if len(found) > 16:
+            break   # denied as manycalls below
+    return found
+calls = ghcalls(code)
 if not calls:
     out("none", "")
 # A commit, pull or branch switch before gh: the hook runs first and would judge the old HEAD.
-gflags = r"(?:\s+-[Cc]\s+\S+|\s+--(?:git-dir|work-tree|namespace)\s+(?!-)\S+|\s+-(?![Cc]\s|-(?:git-dir|work-tree|namespace)\s)[\w-]+(?:=\S+)?)*"
+# Redirects may stand between git, its flags and the verb, as for gh above.
+GIT = re.compile(r"(?<![\w./~-])(?:[\w.~-]*/)*git(?:\.exe)?")
+GITFLAG = r"\s+-(?![Cc]\s|-(?:git-dir|work-tree|namespace)\s)[\w-]+"
+GFLAGS = [re.compile(x) for x in (
+    r"\s+-[Cc]\s+\S+", r"\s+--(?:git-dir|work-tree|namespace)\s+(?!-)\S+", GITFLAG + r"(?:=\S+)?", GITFLAG + r"=[^\s<>&]+")]
+GWAIT = re.compile(r"\s+(?:-[Cc]|--(?:git-dir|work-tree|namespace))(?=[\s<>&])")
+VERB = re.compile(r"\s+(commit|merge|rebase|pull|cherry-pick|revert|reset|checkout|switch|am)(?![\w-])")
 # `checkout -b x` / `switch -c x` without a start point make a branch at the same commit: no move.
 newbranch = re.compile(r"(?:\s+-[qf]|\s+--quiet|\s+--track|\s+--no-track)*\s+(?:-[bB]|-[cC])\s+[\w./-]+"
                        r"(?:\s+-[qf]|\s+--quiet|\s+\d*[<>]&?\S*)*\s*(?:$|[;&|\n)]|#)")   # read on cmd: a comment is x in code
-for mv in re.finditer(r"(?<![\w./~-])(?:[\w.~-]*/)*git" + gflags +
-                      r"\s+(commit|merge|rebase|pull|cherry-pick|revert|reset|checkout|switch|am)(?![\w-])",
-                      code[:calls[-1].start()]):
+for _, mv in walk(code[:calls[-1].start()], GIT, (VERB,), GFLAGS, GWAIT, False):
     if mv.group(1) in ("checkout", "switch") and newbranch.match(cmd, mv.end()):
         continue
     out("moved", "body" if hint else "", mv.group(1))
@@ -434,7 +503,9 @@ def unbody(s):  # each "$(cat <<'X' ... X )" span blanked to x (same length): it
         out[b.start():e] = "x" * (e - b.start()); i = e
 CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+", re.M)   # a line start counts
 CDARG = re.compile(r"\"[^\"]+\"|'[^']+'|[^\s;&|)]+")
-STOP = re.compile(r"[\"';&|)\n#]")   # a quote, or what may end a command
+# a quote, what may end a command, or a whole redirect operator: the & in 2>&1 or &>f ends nothing
+# (an escaped \> is text, the & after it is real). A >(...) is jumped like a quote: its text is no flag
+STOP = re.compile(r"\\[\\<>;&|()]|[<>]\((?:[^()]|\([^()]*\))*\)|&>+[&|]?|[<>]+(?:&\|?|\|)?|[\"';&|)\n#]")
 import bisect
 def reading(text):  # one linear pass over text: its cd targets and where each "..." closes
     cds = []
@@ -456,7 +527,7 @@ def reading(text):  # one linear pass over text: its cd targets and where each "
             dq[k] = dq[n] if n < len(pos) else -1
     return text, cds, pos, dq, text.rfind("'")
 steps = [0]
-def target(r, m):  # (checkout, --head branch, $( in the arguments) of the call m in a reading r
+def target(r, m):  # (checkout, --head branches, $( in the arguments) of the call m in a reading r
     text, cds, pos, dq, lastsq = r
     d = ""
     for at, v in cds:   # the last cd before the call
@@ -475,6 +546,10 @@ def target(r, m):  # (checkout, --head branch, $( in the arguments) of the call 
         if not t:
             break
         k = t.start(); ch = text[k]
+        if len(t.group()) > 1 or ch in "<>":
+            if t.group()[-1] == ")":
+                spans.append((k, t.end()))
+            i = t.end(); continue
         if ch == '"':
             n = bisect.bisect_left(pos, k + 1)
             c = dq[n] if n < len(pos) else -1
@@ -492,15 +567,19 @@ def target(r, m):  # (checkout, --head branch, $( in the arguments) of the call 
         parts += [text[at:a], "x" * (b - a)]; at = b
     bare = "".join(parts) + text[at:end]
     post = cmd[m.end():end]
-    head = ""
+    heads = []   # every one is judged: gh takes the last, but a -H may be the value of another flag
     # -H takes a glued value too (-Hfix/x), as pflag reads a shorthand flag, and follows the
     # on/off flags -d -e -f -w in one cluster
-    h = re.search(r"(?:^|\s)(?:--head(?:=|\s+)|-[defw]*H(?:=|\s*))", bare)   # -fH x: run together
-    if h:
-        v = re.match(r"\"[^\"]+\"|'[^']+'|\S+", post[h.end():])
+    for h in re.finditer(r"(?:^|\s)(?:--head(?:=|\s+|(?=[<>&]))|-[defw]*H(?:=|\s*))", bare):   # -fH x: run together
+        # the value ends at a redirect. Any other form (--head >f x, x'>y') does not resolve: denied
+        v = re.match(r"(?:\"[^\"]+\"|'[^']+'|[^\s<>&\"'\\]+)(?=[\s<>&]|$)|\S+", post[h.end():])
         head = v.group().strip("\"'").split(":")[-1] if v else ""
+        if head not in heads:
+            heads.append(head)
+        if len(heads) > 16:
+            out("toolong", "")
     a = text[m.end():end]   # $'...' too: there \' does not end the string, the walk would stop early
-    return d, head, "$(" in a or "`" in a or "$'" in a
+    return d, heads or [""], "$(" in a or "`" in a or "$'" in a
 # Every call is judged, each read twice: as is, and with "$(cat <<'X'" bodies blanked. A body read
 # as code may hold a quoted "gh pr create --head x" or "curl -H x"; either reading can be the one
 # the shell runs, so both must name a reviewed commit. No text picks one call or one reading.
@@ -515,8 +594,7 @@ for m in calls:
         c = target(r, m)
         if second and c[2]:
             out("subst", "")
-        if c[:2] not in checks:
-            checks.append(c[:2])
+        checks += [(c[0], h) for h in c[1] if (c[0], h) not in checks]
 out("gate", "body" if hint else "", *[f for c in checks for f in c])
 PY
 f=()

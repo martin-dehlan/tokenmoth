@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skills@eb445e2 (managed by skills/sync.sh, edit it there)
+# skills@b3cdd01 (managed by skills/sync.sh, edit it there)
 # PreToolUse (Edit|Write|MultiEdit and Bash): refuse writes to generated files and to the secret
 # files templates/secrets/gitignore-secrets.txt keeps out of git (env files, signing keys, service
 # accounts). Reads the tool call JSON on stdin; prints a deny decision with the reason, or
@@ -13,6 +13,10 @@
 # install (and the file it puts into a folder: a trailing /, a folder that exists, -t DIR), the
 # files of sed -i and perl -i, and dd of=. Leading VAR=value words and sudo, env, time, nohup,
 # command and exec are skipped; ( ) ; & | and newlines end a command.
+# Allowed on purpose (copy_ok, #445): a plain cp that creates a missing env file from its tracked
+# template (the README setup step), or that copies one from the main checkout into a linked
+# worktree of the same repo. Neither may carry content the same command wrote; a template edited
+# in an earlier call is not noticed.
 # Not caught (a heuristic over the command text, no shell): a path in a variable, built with
 # an unquoted $(...) or backticks, a glob or a name split by quotes
 # (".e"nv), a command on the line after $((1<<2)) (read as a heredoc body), a relative path after
@@ -27,6 +31,38 @@ deny() {
 input=$(cat)
 bs='\'; sl='/'
 keymsg="Signing key or credential file (git-ignored, holds secrets). The user puts it in place; name the file and what belongs in it instead of writing it."
+
+# copy_ok <source> <target>: may this cp create the env file <target>? Only when nothing is there
+# yet (a filled file is never overwritten) and the source is a tracked env template, or a file of the
+# same name in the main checkout while the target is git-ignored in a linked worktree of the repo.
+# The scan passes a source only for a plain cp whose paths it can resolve. No match: check decides.
+copy_ok() {
+  local s=$1 d=$2 sd=. dd=. sb db sg='' sc='' dg='' dc='' env='' tpl=''
+  [ -n "$s" ] || return 1
+  case "$s$d" in *['$`*?[{~']*) return 1 ;; esac   # the shell would expand it, the test here not
+  if [ -e "$d" ] || [ -L "$d" ]; then return 1; fi
+  sb=${s##*/}; db=${d##*/}
+  case "$s" in */*) sd=${s%/*}/ ;; esac
+  case "$d" in */*) dd=${d%/*}/ ;; esac
+  shopt -s nocasematch
+  case "$db" in *.g.dart|*.freezed.dart|*.gr.dart) ;; .env|.env.*|.envrc|*.env|.dev.vars|.dev.vars.*) env=1 ;; esac
+  case "$sb" in
+    .env.example|.env.*.example|.envrc.example|*.env.example|.dev.vars.example|.dev.vars.*.example|\
+    example*.env|sample*.env|template*.env|*.example.env) tpl=1 ;;
+  esac
+  shopt -u nocasematch
+  [ -n "$env" ] || return 1
+  if [ -n "$tpl" ]; then
+    case "/$d" in */secrets/*|*/credentials/*) return 1 ;; esac
+    git -C "$sd" ls-files --error-unmatch -- "$sb" >/dev/null 2>&1; return
+  fi
+  if [ "$sb" != "$db" ] || [ ! -f "$s" ] || [ -L "$s" ]; then return 1; fi
+  # The main checkout's git dir is the common one, a linked worktree has its own beside it.
+  { read -r sg; read -r sc; } < <(git -C "$sd" rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null)
+  { read -r dg; read -r dc; } < <(git -C "$dd" rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null)
+  [ -n "$sc" ] && [ "$sg" = "$sc" ] && [ "$dc" = "$sc" ] && [ -n "$dg" ] && [ "$dg" != "$dc" ] || return 1
+  git -C "$dd" check-ignore -q -- "$db" 2>/dev/null
+}
 
 # check <path> [<prefix>]: deny when the path is a generated or a secret file. Each \ (a Windows
 # separator, also a JSON escape in a file_path) becomes /.
@@ -50,7 +86,7 @@ check() {
           case "${p%/*}/" in
             */secrets/*|*/credentials/*|*/.env/*|*/.env.*/*|*.env/*|*/.envrc/*|*/.dev.vars*/*) deny "$pre$keymsg" ;;
           esac ;;
-        *) deny "${pre}Real env file (git-ignored, holds secrets). Edit the .example file; the user fills the real one." ;;
+        *) deny "${pre}Real env file (git-ignored, holds secrets). Edit the .example file; the user fills the real one.${pre:+ Allowed while the target does not exist: a plain cp from its .example file, or from the main checkout into an existing worktree of this repo, same file name, git-ignored there (git worktree add in an earlier call). Literal paths, no ~ or variable, absolute when the command has a cd; only the options -a -f -n -p -v; the .example file is tracked and not written in the same command.}" ;;
       esac ;;
     *.jks|*.keystore|*/android/key.properties|*.p8|*.p12|*.pem|*.key|*.mobileprovision|\
     */service-account*.json|*/serviceAccount*.json|*-service-account.json)
@@ -91,10 +127,20 @@ shopt -u nocasematch
 # One awk pass, linear (bash 3.2 indexes a string in O(i) and its ${x//a/b} is quadratic): read
 # the JSON string "command", split it into words the way the shell quotes them, skip heredoc
 # bodies the way the shell ends them, and print one line per target: "T<TAB>path", or
-# "D<TAB>folder<TAB>source" when cp/mv/install may put the source into an existing folder.
+# "D<TAB>folder<TAB>name" when cp/mv/install may put the source into an existing folder. A plain
+# cp adds <TAB>source to both, for copy_ok.
 IFS= read -r -d '' scan <<'AWK'
 function addw(c) { if (wl < 4096) { w = w c; wl++ } have = 1 }   # a path is never longer
-function out(k, s, t) { gsub(/[\001-\037\177]/, "?", s); gsub(/[\001-\037\177]/, "?", t); print k "\t" s (k == "D" ? "\t" t : "") }
+function clean(s) { gsub(/[\001-\037\177]/, "?", s); return s }
+function norm(s) { while (sub(/^\.\//, "", s)); return s }
+function out(k, s, t, from) {
+  wrote[norm(k == "D" ? s "/" t : s)] = 1
+  print k "\t" clean(s) (k == "D" ? "\t" clean(t) : "") (from != "" ? "\t" clean(from) : "")
+}
+function abs(s) { return s ~ /^(\/|[A-Za-z]:\/)/ }
+# the source when copy_ok may judge it: not a folder, not written by this command, and no relative
+# path after a cd (it is not where the hook looks)
+function src(s, dest) { return plain && s !~ /\/$/ && !(norm(s) in wrote) && (!cd || (abs(s) && abs(dest))) ? s : "" }
 function base(s) { sub(/.*\//, "", s); return s }
 function flush() {
   if (have) {
@@ -107,6 +153,7 @@ function flush() {
 }
 function endcmd() { flush(); redir = 0; drop = 0; hd = 0; checkseg(); ns = 0 }
 function checkseg(   i, k, prog, x, np, pos, tdir, script, inplace, skip, dest) {
+  for (k = 1; k <= ns; k++) if (seg[k] ~ /^(cd|pushd|popd)$/) cd = 1
   i = 1
   while (i <= ns) {   # VAR=value words and the wrappers, with their options
     if (seg[i] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { i++; continue }
@@ -116,6 +163,7 @@ function checkseg(   i, k, prog, x, np, pos, tdir, script, inplace, skip, dest) 
   if (i > ns) return
   prog = base(seg[i])
   if (prog !~ /^(tee|cp|mv|install|g?sed|perl|dd)$/) return
+  plain = (prog == "cp" && i == 1)   # no sudo or env in front, and below no option but these
   np = 0; tdir = ""; script = 1; inplace = 0; skip = 0
   for (k = i + 1; k <= ns; k++) {
     x = seg[k]
@@ -143,16 +191,16 @@ function checkseg(   i, k, prog, x, np, pos, tdir, script, inplace, skip, dest) 
       if (prog == "perl" ? x ~ /[eE]$/ : x ~ /[ef]$/) { script = 0; skip = 1 }
       continue
     }
-    if (x ~ /^-./) continue
+    if (x ~ /^-./) { if (x !~ /^-[afnpv]+$/) plain = 0; continue }
     pos[++np] = x
   }
   if (prog == "tee") for (k = 1; k <= np; k++) out("T", pos[k])
   if (prog ~ /^(cp|mv|install)$/) {
     if (tdir != "") { for (k = 1; k <= np; k++) out("T", tdir "/" base(pos[k])) }
     else if (np > 1) {
-      dest = pos[np]; out("T", dest)
+      dest = pos[np]; out("T", dest, "", np == 2 ? src(pos[1], dest) : "")
       for (k = 1; k < np; k++)
-        if (dest ~ /\/$/) out("T", dest base(pos[k])); else out("D", dest, base(pos[k]))
+        if (dest ~ /\/$/) out("T", dest base(pos[k]), "", src(pos[k], dest)); else out("D", dest, base(pos[k]), src(pos[k], dest))
     }
   }
   if ((prog ~ /sed$/ || prog == "perl") && inplace)
@@ -244,10 +292,10 @@ BEGIN { RS = "\001" }   # the whole input is one record
   feed("\n")
 }
 AWK
-while IFS=$'\t' read -r kind a b; do
+while IFS=$'\t' read -r kind a b c; do
   case "$kind" in
-    T) check "$a" "guard-files: this command writes $a. " ;;
-    D) [ -d "$a" ] && check "${a%/}/$b" "guard-files: this command writes ${a%/}/$b. " ;;
+    T) copy_ok "$b" "$a" || check "$a" "guard-files: this command writes $a. " ;;
+    D) [ -d "$a" ] && { copy_ok "$c" "${a%/}/$b" || check "${a%/}/$b" "guard-files: this command writes ${a%/}/$b. "; } ;;
   esac
 done < <(printf '%s' "$input" | LC_ALL=C awk "$scan" 2>/dev/null)
 exit 0
