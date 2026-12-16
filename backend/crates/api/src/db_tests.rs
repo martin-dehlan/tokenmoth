@@ -1412,6 +1412,206 @@ async fn migrations_apply_as_an_owner_that_cannot_create_roles() {
         .await;
 }
 
+// ---- #345: usage summary for the operator ----------------------------------
+
+/// The one row of ops.usage_summary as JSON, the way ops-read returns it.
+async fn usage_summary(pool: &PgPool) -> serde_json::Value {
+    sqlx::query_scalar("select to_jsonb(s) from ops.usage_summary s")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn usage_summary_returns_totals_only() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    assert_eq!(
+        usage_summary(&db.pool).await,
+        serde_json::json!({
+            "active_accounts_7d": 0, "active_accounts_30d": 0,
+            "sessions_7d": 0, "sessions_30d": 0, "sessions_total": 0,
+            "cli_versions_30d": [],
+            "accounts_with_budget": 0, "accounts_with_repo_groups": 0,
+        }),
+        "an empty database gives zeros, not nulls"
+    );
+
+    let a = insert_user(&db.pool, "a@test.local").await;
+    let b = insert_user(&db.pool, "b@test.local").await;
+    let c = insert_user(&db.pool, "c@test.local").await;
+    let d = insert_user(&db.pool, "d@test.local").await;
+    // user, received days ago, ended days ago, version
+    for (user, created, ended, version) in [
+        (a, 1, 1, Some("9.0.1")),
+        (a, 2, 2, Some("9.0.1")),
+        (a, 20, 20, Some("9.0.0")),
+        (b, 20, 20, Some("9.0.0")),
+        (c, 1, 90, None),    // a backfill: an old session received yesterday
+        (c, 90, 3, None),    // an old session that was resumed and reported again
+        (d, 40, 40, None),   // not active any more
+        (d, 40, -300, None), // a client clock in the future
+    ] {
+        sqlx::query(
+            "insert into token_logs
+               (user_id, session_id, project_path, repo, created_at, ended_at, cli_version)
+             values ($1, $2, 'secret-repo', 'secret-repo',
+                     now() - make_interval(days => $3), now() - make_interval(days => $4), $5)",
+        )
+        .bind(user)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(created)
+        .bind(ended)
+        .bind(version)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    // a chose a budget, b turned it off, c and d never touched the default.
+    for (user, budget) in [(a, 120.0), (b, 0.0)] {
+        sqlx::query("update users set budget_usd = $1 where id = $2")
+            .bind(budget)
+            .bind(user)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    alias(&db.pool, b, "x", "g").await;
+    alias(&db.pool, b, "y", "g").await;
+
+    // The whole row is compared, so a column added later has to be looked at here.
+    assert_eq!(
+        usage_summary(&db.pool).await,
+        serde_json::json!({
+            "active_accounts_7d": 2, "active_accounts_30d": 3,
+            "sessions_7d": 3, "sessions_30d": 5, "sessions_total": 8,
+            "cli_versions_30d": [
+                { "version": "9.0.0", "accounts": 2, "sessions": 2 },
+                { "version": "9.0.1", "accounts": 1, "sessions": 2 },
+                { "version": "unknown", "accounts": 1, "sessions": 1 },
+            ],
+            "accounts_with_budget": 1, "accounts_with_repo_groups": 1,
+        })
+    );
+    db.drop_db().await;
+}
+
+/// Supabase's roles for the public API (`anon`) and signed-in users
+/// (`authenticated`) are refused, even where default privileges would have
+/// granted them every new view.
+#[tokio::test]
+async fn usage_summary_is_refused_for_anon_and_signed_in_roles() {
+    let Some(db) = empty_db().await else {
+        return;
+    };
+    const ROLES: [&str; 3] = ["anon", "authenticated", "service_role"];
+    for role in ROLES {
+        // Roles are per server and other tests run in parallel: create once, keep. On a
+        // reused server later runs migrate with these roles present; CI starts a fresh one.
+        sqlx::query(AssertSqlSafe(format!(
+            "do $$ begin create role {role} nologin;
+             exception when duplicate_object or unique_violation then null; end $$"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    migrate_up_to(&db.pool, 17).await;
+    sqlx::query(
+        "alter default privileges grant select on tables to anon, authenticated, service_role",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    // The grant works on a new view, so the refusals below come from 0018.
+    sqlx::query("create view public.probe as select 1 as one")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    MIGRATOR.run(&db.pool).await.unwrap();
+
+    for role in ROLES {
+        let (probe, summary): (bool, bool) = sqlx::query_as(
+            "select has_table_privilege($1, 'public.probe', 'select'),
+                    has_table_privilege($1, 'ops.usage_summary', 'select')",
+        )
+        .bind(role)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(probe, "{role}: default privileges are in place");
+        assert!(!summary, "{role} has no select on ops.usage_summary");
+
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query(AssertSqlSafe(format!("set local role {role}")))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let err = sqlx::query("select * from ops.usage_summary")
+            .execute(&mut *tx)
+            .await
+            .unwrap_err()
+            .into_database_error()
+            .unwrap();
+        assert_eq!(err.code().as_deref(), Some("42501"), "{role} is refused");
+        tx.rollback().await.unwrap();
+    }
+    db.drop_db().await;
+}
+
+/// The public API has no route to the summary, with or without a login.
+#[tokio::test]
+async fn usage_summary_has_no_api_route() {
+    let Some(db) = migrated_db().await else {
+        return;
+    };
+    let app = app(&db.pool);
+    let jwt = web_jwt("moth@test.local");
+    for uri in [
+        "/usage_summary",
+        "/ops/usage_summary",
+        "/v1/usage_summary",
+        "/v1/ops/usage_summary",
+    ] {
+        for token in [None, Some(jwt.as_str())] {
+            let (s, _) = call(&app, "GET", uri, token, None).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn ingest_stores_a_well_formed_cli_version_and_nulls_the_rest() {
+    let Some((db, app, key, _)) = crud_fixture().await else {
+        return;
+    };
+    for (sent, stored) in [
+        (serde_json::json!("9.0.1"), Some("9.0.1")),
+        (serde_json::Value::Null, None), // what every released CLI amounts to
+        (serde_json::json!("/Users/moth/x"), None),
+        (serde_json::json!("9.0.1-beta"), None),
+        (serde_json::json!("9.0.10000"), None),
+        (serde_json::json!(9), None),
+    ] {
+        let sid = uuid::Uuid::new_v4().to_string();
+        let body = serde_json::json!({
+            "session_id": sid, "project_path": "r", "repo": "r", "cli_version": sent,
+        });
+        let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), Some(body)).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{sent}");
+        let got: Option<String> =
+            sqlx::query_scalar("select cli_version from token_logs where session_id = $1")
+                .bind(&sid)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(got.as_deref(), stored, "{sent}");
+    }
+    db.drop_db().await;
+}
+
 // ---- #328: deleting an account also deletes its Supabase Auth user ----------
 
 #[tokio::test]

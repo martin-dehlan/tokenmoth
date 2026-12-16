@@ -276,6 +276,17 @@ struct Telemetry {
     /// "desktop_mcp" (#82). Omitted by older clients → defaults hook-side.
     #[serde(default)]
     source: Option<String>,
+    /// Version of the CLI that sent this, `x.y.z` (#345). Omitted by every CLI so
+    /// far; another shape is stored as null, never refused.
+    #[serde(default)]
+    cli_version: Option<serde_json::Value>,
+}
+
+/// `x.y.z` with 1 to 4 digits each, the shape `token_logs.cli_version` accepts.
+fn is_cli_version(v: &str) -> bool {
+    v.split('.').count() == 3
+        && v.split('.')
+            .all(|p| (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn init_tracing() {
@@ -530,8 +541,8 @@ async fn ingest(
           (user_id, session_id, repo, project_path, input_tokens, output_tokens,
            cache_read_input_tokens, cache_creation_input_tokens, model, hook_overhead_tokens,
            hook_overhead_breakdown, ended_at, mcp_servers, mcp_calls, baseline_tokens,
-           turn_count, turn_usage, model_usage, source)
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, coalesce($12, now()), $13,$14,$15,$16,$17,$18,$19)
+           turn_count, turn_usage, model_usage, source, cli_version)
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, coalesce($12, now()), $13,$14,$15,$16,$17,$18,$19,$20)
         on conflict (session_id) do update set
            input_tokens                = excluded.input_tokens,
            output_tokens               = excluded.output_tokens,
@@ -548,6 +559,7 @@ async fn ingest(
            turn_usage                   = excluded.turn_usage,
            model_usage                  = excluded.model_usage,
            source                       = excluded.source,
+           cli_version                  = excluded.cli_version,
            -- live reports ($12 NULL) → now() (unchanged); backfill keeps real end time
            ended_at                     = coalesce($12, now())
         -- Owner guard: session_id is globally unique, so a conflict from a
@@ -582,6 +594,12 @@ async fn ingest(
     .bind(sqlx::types::Json(&t.turn_usage))
     .bind(sqlx::types::Json(&t.model_usage))
     .bind(t.source.clone().unwrap_or_else(|| "claude_code_hook".to_string()))
+    .bind(
+        t.cli_version
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .filter(|v| is_cli_version(v)),
+    )
     .execute(&st.db)
     .await
     .map_err(internal)?;

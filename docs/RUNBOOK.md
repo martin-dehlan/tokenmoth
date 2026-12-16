@@ -91,6 +91,18 @@ checks are `account_exists` (an e-mail's sha256) and `user_rows` (a Supabase aut
 id), defined in `backend/migrations/0017_deletion_check.sql` and run as the `nologin`
 role `ops_read`. Sessions call it only through `scripts/ops_read.sh`.
 
+Is the product used? `bash scripts/ops_read.sh usage_summary` prints one row of totals
+(view `ops.usage_summary`, `backend/migrations/0018_usage_summary.sql`): accounts that sent
+data and sessions in the last 7 and 30 days, all sessions, accounts and sessions per CLI
+version in the last 30 days, accounts with a budget and with repo groups. Two limits: a
+session whose CLI did not send its version counts as `unknown`, and a budget of exactly 50
+is the column default, so it is not counted. The numbers never go into an issue, PR or
+commit (public repo). Accounts count on the day they send, sessions on the day they ended, so
+a backfill of old sessions raises the active accounts and not the recent sessions.
+
+After a change to `VIEWS` or `CHECKS` in the function, deploy the API first (it runs the
+migration), then the function (step 2 below, the `functions deploy` line).
+
 Set up once, and again when moving projects:
 
 1. Add to `.env.tools`: `OPS_READ_URL=https://<project ref>.supabase.co/functions/v1/ops-read`
