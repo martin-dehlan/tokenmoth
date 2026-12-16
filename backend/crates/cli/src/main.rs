@@ -14,6 +14,9 @@
 //!     derives the git repo name, and POSTs the aggregate. With `--detach` it
 //!     re-spawns itself in the background and returns instantly so SessionEnd
 //!     never blocks (audit finding 2).
+//!   * `tokenmoth limits on|off`       — opt-in: the weekly limit per repo (limits.rs).
+
+mod limits;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
@@ -115,6 +118,20 @@ enum Cmd {
         #[command(subcommand)]
         action: GroupCmd,
     },
+    /// Show in the dashboard which repo used up your weekly and 5-hour limit (off by
+    /// default). Works alongside your status line: that is where Claude Code passes
+    /// the percentages.
+    Limits {
+        #[command(subcommand)]
+        action: limits::LimitsCmd,
+    },
+    /// Invoked by Claude Code as the status line command while `limits` is on.
+    #[command(hide = true)]
+    Statusline {
+        /// Send the reading on stdin (the background half of the command).
+        #[arg(long)]
+        send: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -197,6 +214,8 @@ fn main() {
         }
         Cmd::Mcp { key, api_url } => cmd_mcp(key, api_url),
         Cmd::Group { action } => cmd_group(action),
+        Cmd::Limits { action } => limits::cmd_limits(action),
+        Cmd::Statusline { send } => limits::cmd_statusline(*send),
     };
     if let Err(e) = r {
         eprintln!("tokenmoth: {e}");
@@ -383,7 +402,8 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
     // another binary or an old-format hook (inline --key) ends with one
     // key-free hook per event that runs THIS binary.
     let outcome = apply_setup(&mut root, &bin, api_url)?;
-    if outcome.changed {
+    let status_line_moved = !local && limits::refresh_binary(&mut root, &bin)?;
+    if outcome.changed || status_line_moved {
         write_settings(&path, &root)?;
     }
 
@@ -695,12 +715,19 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     }
     let mut root = load_settings(&path)?;
     let removed = uninstall_hook(&mut root);
-    if removed == 0 {
+    let status_line = !local && limits::restore_status_line(&mut root)?;
+    if removed == 0 && !status_line {
         println!("no tokenmoth hook found in {}", path.display());
         return Ok(());
     }
     write_settings(&path, &root)?;
-    println!("✓ removed tokenmoth hook from {}", path.display());
+    if removed > 0 {
+        println!("✓ removed tokenmoth hook from {}", path.display());
+    }
+    if status_line {
+        limits::forget()?;
+        println!("✓ your status line is restored");
+    }
     if let Some(cred) = credentials_path() {
         if cred.exists() {
             println!("  API key kept at {} — remove it with: rm {}", cred.display(), cred.display());
@@ -3115,7 +3142,7 @@ mod tests {
 
     /// Paths a sender could be handed. None of them exists as a git repo, and
     /// "moth" stands for the username.
-    const PATHS: [(&str, &str); 17] = [
+    pub(crate) const PATHS: [(&str, &str); 17] = [
         ("/Users/moth/secret-client/app", "app"),
         ("/home/moth/secret-client/app/", "app"),
         ("C:\\Users\\moth\\secret-client\\app", "app"),
@@ -3135,7 +3162,7 @@ mod tests {
         ("C:\\x\\C--Users-moth-secret-client-app", "unknown"),
     ];
 
-    fn assert_no_path(body: &Value) {
+    pub(crate) fn assert_no_path(body: &Value) {
         let text = body.to_string();
         for leak in ["/", "\\", "moth\"", "secret-client"] {
             assert!(!text.contains(leak), "{leak} in {text}");

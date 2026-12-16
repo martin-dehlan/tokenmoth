@@ -1,3 +1,4 @@
+mod limits;
 mod pricing;
 mod usage;
 
@@ -485,6 +486,12 @@ fn router(state: AppState) -> Router {
         .route("/v1/keys/:id/revoke", post(revoke_key))
         .route("/v1/me", get(me).delete(delete_me))
         .route("/v1/budget", get(get_budget).put(put_budget))
+        .route(
+            "/v1/limits",
+            get(limits::get_limits)
+                .post(limits::post_reading)
+                .delete(limits::delete_readings),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive())
