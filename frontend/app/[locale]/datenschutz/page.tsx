@@ -95,8 +95,8 @@ function En() {
       <h2>3. Cookies & local storage</h2>
       <p>
         Technically necessary cookies are set on the basis of § 25(2) TDDDG without consent. They
-        keep your Supabase login session and, on the dashboard, remember your time zone for one year,
-        so our server can show charts in your local time. Optional analytics cookies and similar
+        handle your sign-in, keep your Supabase login session and, on the dashboard, remember your
+        time zone for one year, so our server can show charts in your local time. Optional analytics cookies and similar
         entries in local and session storage (PostHog, and a note in this tab of which budget warning
         was already counted) are only set after your consent.
       </p>
@@ -213,7 +213,8 @@ function De() {
       <h2>3. Cookies & lokale Speicherung</h2>
       <p>
         Technisch notwendige Cookies setzen wir auf Grundlage von § 25 Abs. 2 TDDDG ohne
-        Einwilligung. Sie halten deine Login-Sitzung über Supabase aufrecht und merken sich im
+        Einwilligung. Sie ermöglichen die Anmeldung, halten deine Login-Sitzung über Supabase aufrecht
+        und merken sich im
         Dashboard für ein Jahr deine Zeitzone, damit unser Server Diagramme in deiner Ortszeit
         zeigen kann. Optionale Analytics-Cookies und ähnliche Einträge im Local und Session Storage
         (PostHog sowie ein Vermerk in diesem Tab, welche Budget-Warnung schon gezählt wurde) werden

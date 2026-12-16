@@ -22,4 +22,11 @@ test.describe("signed in", () => {
     await page.goto("/");
     await expect.poll(async () => tz(await context.cookies())).toBe(1);
   });
+
+  test("P3 · click analytics skips the plan picker", async ({ page }) => {
+    await page.goto("/settings");
+    const plan = page.getByRole("button", { name: /^Max 20/ });
+    await expect(plan).toBeVisible();
+    await expect(page.locator(".ph-no-capture").filter({ has: plan })).toHaveCount(1);
+  });
 });

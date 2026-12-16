@@ -66,6 +66,8 @@ test.describe("suggested merges", () => {
   test("U3 · an expired session says so and changes nothing", async ({ page, context }) => {
     await page.goto("/");
     await expect(card(page)).toBeVisible();
+    // Its labels hold repo names: click analytics must skip the whole card.
+    await expect(card(page)).toHaveClass(/(^| )ph-no-capture( |$)/);
     await context.clearCookies({ name: /^sb-/ });
     await card(page).getByRole("button", { name: /^merge/ }).click();
     await expect(alerts(page)).toHaveText("Your session has expired. Sign in again.");
