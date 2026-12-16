@@ -28,6 +28,15 @@ export type Load = "low" | "mid" | "high" | "tripped";
 
 export type Budget = { budgetUsd: number; spendUsd: number; pct: number };
 
+/** One limit window of Claude Code (#346). Percentages are of the whole limit. */
+export type LimitWindow = {
+  usedPct: number;
+  resetsAt: string; // ISO 8601; in the past once the window is over
+  repos: { repo: string; pct: number }[];
+  otherPct: number; // used, but no repo known
+};
+export type Limits = { on: boolean; fiveHour: LimitWindow | null; sevenDay: LimitWindow | null };
+
 export type SeriesPoint = {
   day: string; // ISO 8601 or YYYY-MM-DD
   sessions: number;

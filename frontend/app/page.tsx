@@ -10,8 +10,9 @@ import AnnotatedChart from "@/components/AnnotatedChart";
 import Optimizer from "@/components/Optimizer";
 import Landing from "@/components/Landing";
 import BudgetBanner from "@/components/BudgetBanner";
+import LimitShare, { LimitShareSkeleton } from "@/components/LimitShare";
 import OldEstimateNotice from "@/components/OldEstimateNotice";
-import { fetchDashboard, fetchBudget, fetchGroupSuggestions, fetchRepoGroups } from "@/lib/data";
+import { fetchDashboard, fetchBudget, fetchGroupSuggestions, fetchLimits, fetchRepoGroups } from "@/lib/data";
 import { fmtTokens, fmtUsd, fmtShare, fmtChartLabel, padSeriesToWindow, chartUnitLabel, distinctDays } from "@/lib/format";
 import { PAGE_MAIN, WINDOWS } from "@/lib/ui";
 import { verifiedAccessToken } from "@/lib/auth";
@@ -186,6 +187,18 @@ export default async function Dashboard(
             })()}
           </section>
 
+          {/* LIMITS — independent of the selected window: always the current week */}
+          {live && (
+            <section className="px-4 sm:px-8 pt-7 pb-7 border-t border-hair">
+              <h2 className="text-2xs uppercase tracking-label text-muted mb-4">
+                limits by repository
+              </h2>
+              <Suspense fallback={<LimitShareSkeleton />}>
+                <LimitSection token={token} tz={tz} />
+              </Suspense>
+            </section>
+          )}
+
           {/* MODELS */}
           {models.length > 0 && (
             <section className="px-4 sm:px-8 pt-7 pb-7 border-t border-hair">
@@ -274,6 +287,11 @@ export default async function Dashboard(
 async function Suggestions({ token }: { token: string }) {
   const suggestions = await fetchGroupSuggestions(token);
   return <SuggestedMerges suggestions={suggestions} returnFocusId={REPOS_HEADING} />;
+}
+
+// Streams in as well: a slow or failed read costs this section only.
+async function LimitSection({ token, tz }: { token: string; tz: string }) {
+  return <LimitShare limits={await fetchLimits(token)} tz={tz} />;
 }
 
 function Annotation({
