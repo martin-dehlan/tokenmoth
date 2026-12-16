@@ -1278,7 +1278,14 @@ fn sessions_to_send(
     }
     let mut sessions = Vec::new();
     let mut skipped = 0u32;
-    for (session_id, paths) in files {
+    for (session_id, mut paths) in files {
+        if paths.len() > 1 {
+            // In the order they were written: turns and the last model depend on it.
+            paths.sort_by_cached_key(|p| {
+                let named = p.file_stem().is_some_and(|s| s == session_id.as_str());
+                (!named, first_value(p, "timestamp"))
+            });
+        }
         let Some(p) = parse_session(&session_id, &paths, resolver) else {
             skipped += paths.len() as u32;
             continue;
@@ -1834,13 +1841,18 @@ fn live_transcripts(session_id: &str, transcript: &Path) -> Vec<PathBuf> {
 }
 
 /// Parse a whole session: its main transcripts plus every subagent transcript.
-/// Both the live report and `backfill` count through here, so they agree.
-/// None when the files hold no line of this session.
+/// Both the live report and `backfill` count through here, so they agree on the
+/// same files; only `backfill` looks for a session's files in every folder.
+/// None when no main transcript holds a line of this session: its subagents
+/// alone would replace a good row with a fraction of it.
 fn parse_session(session_id: &str, transcripts: &[PathBuf], resolver: &PluginResolver) -> Option<Parsed> {
     let mut sp = SessionParser::new(Some(session_id));
     let subagents = transcripts.iter().flat_map(|t| subagent_files(session_id, t));
     let files = transcripts.iter().cloned().map(|p| (p, false)).chain(subagents.map(|p| (p, true)));
     for (path, agent_file) in files {
+        if agent_file && sp.p.session_id.is_none() {
+            return None;
+        }
         if let Ok(f) = std::fs::File::open(&path) {
             sp.read(BufReader::new(f), resolver, agent_file);
         }
@@ -1863,7 +1875,7 @@ fn subagent_files(session_id: &str, transcript: &Path) -> Vec<PathBuf> {
         let p = e.path();
         if is_agent_file(&p)
             && p.extension().is_some_and(|x| x == "jsonl")
-            && first_session_id(&p).as_deref() == Some(session_id)
+            && first_value(&p, "sessionId").as_deref() == Some(session_id)
         {
             files.push(p);
         }
@@ -1872,12 +1884,12 @@ fn subagent_files(session_id: &str, transcript: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// `sessionId` of the first line that has one (looks at a few lines only).
-fn first_session_id(path: &Path) -> Option<String> {
+/// `key` of the first line that has it (looks at a few lines only).
+fn first_value(path: &Path, key: &str) -> Option<String> {
     let f = std::fs::File::open(path).ok()?;
     BufReader::new(f).lines().take(5).map_while(Result::ok).find_map(|l| {
         let v: Value = serde_json::from_str(&l).ok()?;
-        v.get("sessionId")?.as_str().map(str::to_string)
+        v.get(key)?.as_str().map(str::to_string)
     })
 }
 
@@ -3686,6 +3698,19 @@ mod tests {
         let resolver = PluginResolver::default();
         assert!(parse_session("another-session", std::slice::from_ref(&path), &resolver).is_none());
         assert!(parse_session(DEMO_SESSION, &[path.with_file_name("gone.jsonl")], &resolver).is_none());
+
+        // The main file is gone, its subagents are still there.
+        let dir = std::env::temp_dir().join(format!("tm_only_agents_{}", std::process::id()));
+        let agents = dir.join(DEMO_SESSION).join("subagents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let line = json!({"sessionId": DEMO_SESSION, "isSidechain": true,
+                          "message": {"id": "a", "usage": {"output_tokens": 1}}});
+        std::fs::write(agents.join("agent-a.jsonl"), line.to_string()).unwrap();
+        let main = dir.join(format!("{DEMO_SESSION}.jsonl"));
+        assert_eq!(subagent_files(DEMO_SESSION, &main).len(), 1);
+        let p = parse_session(DEMO_SESSION, &[main], &resolver);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(p.is_none());
     }
 
     #[test]
@@ -3693,7 +3718,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tm_continued_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let line = |id: &str| {
-            json!({"sessionId": "s1", "message": {"id": id, "model": "claude-opus-5-5",
+            json!({"sessionId": "s1", "message": {"id": id, "model": format!("claude-{id}"),
                    "usage": {"output_tokens": 1}}})
             .to_string()
         };
@@ -3708,6 +3733,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((both.len(), skipped), (1, 0));
         assert_eq!(both[0].body["output_tokens"], json!(3), "a, b, c: b once");
+        assert_eq!(both[0].body["model"], json!("claude-c"), "cont.jsonl is read after s1.jsonl");
         assert_eq!(alone[0].body["session_id"], json!("s1"));
         assert_eq!(live.output, 3);
     }
