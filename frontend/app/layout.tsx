@@ -4,7 +4,6 @@ import "./globals.css";
 import PostHogProvider from "@/components/PostHogProvider";
 import ConsentBanner from "@/components/ConsentBanner";
 import Footer from "@/components/Footer";
-import TimezoneCookie from "@/components/TimezoneCookie";
 import { publicEnv } from "@/lib/env.public";
 
 const jetbrainsMono = JetBrains_Mono({
@@ -43,7 +42,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <div className="flex-1 flex flex-col">{children}</div>
           <Footer />
           <ConsentBanner />
-          <TimezoneCookie />
         </PostHogProvider>
       </body>
     </html>

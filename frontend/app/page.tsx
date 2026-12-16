@@ -4,6 +4,7 @@ import RepoList from "@/components/RepoList";
 import SuggestedMerges from "@/components/SuggestedMerges";
 import RoiBadge from "@/components/RoiBadge";
 import ModelBreakdown from "@/components/ModelBreakdown";
+import TimezoneCookie from "@/components/TimezoneCookie";
 import TopRail from "@/components/TopRail";
 import AnnotatedChart from "@/components/AnnotatedChart";
 import Optimizer from "@/components/Optimizer";
@@ -90,6 +91,7 @@ export default async function Dashboard(
 
   return (
     <>
+      <TimezoneCookie />
       <TopRail active="usage" since={since} />
 
       <main className={PAGE_MAIN}>

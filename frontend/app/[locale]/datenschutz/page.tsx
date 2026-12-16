@@ -95,12 +95,14 @@ function En() {
       <h2>3. Cookies & local storage</h2>
       <p>
         Technically necessary cookies are set on the basis of § 25(2) TDDDG without consent. They
-        keep your Supabase login session and remember your time zone, so charts use your local time.
-        Optional analytics cookies are only set after your consent.
+        keep your Supabase login session and, on the dashboard, remember your time zone for one year,
+        so our server can show charts in your local time. Optional analytics cookies and similar
+        entries in local and session storage (PostHog, and a note in this tab of which budget warning
+        was already counted) are only set after your consent.
       </p>
       <p>
         We also store these settings locally in your browser (local storage), each only once you make
-        the choice, on the same basis (§ 25(2) TDDDG). They are not sent to us:
+        the choice, on the same basis (§ 25(2) TDDDG). The entries are not sent to us:
       </p>
       <ul>
         <li>your cookie/analytics choice (<code>tm_consent_v1</code>)</li>
@@ -114,8 +116,9 @@ function En() {
         </li>
       </ul>
       <p>
-        These entries stay until you clear the site data in your browser. If you delete your account,
-        the dismissed merge suggestions are also removed from the browser you use to do so.
+        These entries stay until you clear the site data in your browser. Choosing
+        &ldquo;None&rdquo; as your plan also removes the plan. If you delete your account, the
+        dismissed merge suggestions are also removed from the browser you use to do so.
       </p>
 
       <h2>4. Recipients / processors</h2>
@@ -210,14 +213,16 @@ function De() {
       <h2>3. Cookies & lokale Speicherung</h2>
       <p>
         Technisch notwendige Cookies setzen wir auf Grundlage von § 25 Abs. 2 TDDDG ohne
-        Einwilligung. Sie halten deine Login-Sitzung über Supabase aufrecht und merken sich deine
-        Zeitzone, damit Diagramme deine Ortszeit zeigen. Optionale Analytics-Cookies werden erst
-        nach deiner Einwilligung gesetzt.
+        Einwilligung. Sie halten deine Login-Sitzung über Supabase aufrecht und merken sich im
+        Dashboard für ein Jahr deine Zeitzone, damit unser Server Diagramme in deiner Ortszeit
+        zeigen kann. Optionale Analytics-Cookies und ähnliche Einträge im Local und Session Storage
+        (PostHog sowie ein Vermerk in diesem Tab, welche Budget-Warnung schon gezählt wurde) werden
+        erst nach deiner Einwilligung gesetzt.
       </p>
       <p>
         Außerdem speichern wir diese Einstellungen lokal in deinem Browser (Local Storage), jeweils
-        erst, wenn du die Auswahl triffst, auf derselben Grundlage (§ 25 Abs. 2 TDDDG). Sie werden
-        nicht an uns übertragen:
+        erst, wenn du die Auswahl triffst, auf derselben Grundlage (§ 25 Abs. 2 TDDDG). Die
+        Einträge werden nicht an uns übertragen:
       </p>
       <ul>
         <li>
@@ -234,8 +239,8 @@ function De() {
         </li>
       </ul>
       <p>
-        Diese Einträge bleiben, bis du die Websitedaten in deinem Browser löschst. Löschst du dein
-        Konto, werden die ausgeblendeten Vorschläge auch aus dem Browser entfernt, in dem du das
+        Diese Einträge bleiben, bis du die Websitedaten in deinem Browser löschst. Wählst du als
+        Tarif &bdquo;None&ldquo;, wird auch der Tarif entfernt. Löschst du dein Konto, werden die ausgeblendeten Vorschläge auch aus dem Browser entfernt, in dem du das
         tust.
       </p>
 

@@ -85,7 +85,8 @@ export default function SuggestedMerges({
   return (
     <section
       aria-labelledby="suggested-merges"
-      className="mt-4 rounded-btn border border-line bg-surface px-3 py-3"
+      // ph-no-capture: button labels hold repo names, which analytics must not record.
+      className="ph-no-capture mt-4 rounded-btn border border-line bg-surface px-3 py-3"
     >
       <h3
         id="suggested-merges"

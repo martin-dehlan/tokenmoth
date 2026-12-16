@@ -145,7 +145,8 @@ export default function PlanBudget() {
         </p>
       )}
 
-      <div className="seg flex-wrap">
+      {/* ph-no-capture: the privacy page says the picked plan stays in the browser. */}
+      <div className="ph-no-capture seg flex-wrap">
         {PLANS.map((p) => (
           <button key={p.key} data-active={p.key === planKey} onClick={() => pick(p.key)} className="text-muted">
             {p.label}

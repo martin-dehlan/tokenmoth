@@ -7,7 +7,8 @@ import { useRouter } from "next/navigation";
 // components can bucket/label charts in local time (the server itself runs in
 // UTC). On the first load — or whenever the zone changes (travel, DST handled
 // server-side) — it writes the cookie and refreshes once so the next render
-// uses the correct zone. Renders nothing.
+// uses the correct zone. Mounted only on the signed-in pages with charts, so a
+// visitor who never sees a chart gets no cookie. Renders nothing.
 export default function TimezoneCookie() {
   const router = useRouter();
   useEffect(() => {
