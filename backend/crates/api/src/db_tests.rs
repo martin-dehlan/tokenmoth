@@ -1612,6 +1612,95 @@ async fn ingest_stores_a_well_formed_cli_version_and_nulls_the_rest() {
     db.drop_db().await;
 }
 
+// ---- #349: no stored column holds a path, whatever the client sends ---------
+
+#[tokio::test]
+async fn ingest_stores_no_absolute_path_in_any_column() {
+    let Some((db, app, key, _)) = crud_fixture().await else {
+        return;
+    };
+    for (path, name) in [
+        ("/Users/moth/secret-client/app", "app"),
+        ("/home/moth/secret-client/app/", "app"),
+        ("C:\\Users\\moth\\secret-client\\app", "app"),
+        ("~/secret-client/app", "app"),
+        ("file:///Users/moth/secret-client/app", "app"),
+        ("/Users/moth", "unknown"),
+    ] {
+        let sid = uuid::Uuid::new_v4().to_string();
+        let mut body = serde_json::json!({
+            "session_id": sid,
+            "project_path": path,
+            "repo": path,
+            "model": path,
+            "source": path,
+            "cli_version": path,
+            "mcp_servers": [path],
+            "mcp_calls": { path: 1 },
+            "model_usage": { path: [1, 2, 3, 4], name: [1, 1, 1, 1] },
+            "hook_overhead_breakdown": { path: 5, name: 2, "text": path },
+        });
+        // The second round updates a row that still holds the raw path, the
+        // third has no repo and falls back to the project.
+        for round in 0..3 {
+            if round == 1 {
+                sqlx::query("update token_logs set project_path = $1 where session_id = $2")
+                    .bind(path)
+                    .bind(&sid)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+            if round == 2 {
+                body.as_object_mut().unwrap().remove("repo");
+            }
+            let sent = Some(body.clone());
+            let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), sent).await;
+            assert_eq!(s, StatusCode::ACCEPTED, "{path}");
+            // The whole row, so a column added later is covered as well.
+            let row: serde_json::Value =
+                sqlx::query_scalar("select to_jsonb(t) from token_logs t where session_id = $1")
+                    .bind(&sid)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            let text = row.to_string();
+            for leak in ["/", "\\", "moth\"", "secret-client"] {
+                assert!(!text.contains(leak), "{leak} in {text}");
+            }
+            assert_eq!(row["project_path"], name);
+            assert_eq!(row["repo"], name);
+            assert_eq!(
+                row["model_usage"],
+                serde_json::json!({ name: [2, 3, 4, 5] })
+            );
+            assert_eq!(
+                row["hook_overhead_breakdown"],
+                serde_json::json!({ name: 7 })
+            );
+        }
+
+        body["session_id"] = path.into();
+        let (s, _) = call(&app, "POST", "/v1/telemetry", Some(&key), Some(body)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{path}");
+
+        // The only other endpoint that takes repo names.
+        for group in [
+            serde_json::json!({ "group": path, "repos": ["tokenmoth"] }),
+            serde_json::json!({ "group": "g", "repos": [path] }),
+        ] {
+            let (s, _) = call(&app, "POST", "/v1/repo-groups", Some(&key), Some(group)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{path}");
+        }
+    }
+    let stored: i64 = sqlx::query_scalar("select count(*) from repo_aliases")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    db.drop_db().await;
+}
+
 // ---- #328: deleting an account also deletes its Supabase Auth user ----------
 
 #[tokio::test]

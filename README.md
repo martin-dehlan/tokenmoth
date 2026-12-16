@@ -53,10 +53,14 @@ Next.js dashboard
 Transcripts are parsed **locally**; one aggregated summary per session is sent:
 session id, repo **basename** (never the absolute path), model names, token counts,
 hook/MCP names with overhead counts, a downsampled per-turn token series, and the
-version of the TokenMoth CLI (e.g. `0.1.9`).
+version of the TokenMoth CLI (e.g. `0.1.9`). Outside a git repo, the folder's name
+stands in for the repo. Claude Desktop sessions also carry the fixed `source` value
+`desktop_mcp`.
 Never sent: transcript content, prompts, code, file paths, usernames, env vars.
-The payload is a whitelist enforced by a unit test
-(`telemetry_body_only_whitelisted_fields_no_absolute_path`). Full dev-readable
+Each payload is a whitelist enforced by a unit test
+(`telemetry_body_only_whitelisted_fields_no_absolute_path`,
+`desktop_body_only_whitelisted_fields_no_absolute_path`), and the API reduces a path
+from an older CLI to its last folder name before storing it. Full dev-readable
 breakdown: [tokenmoth.com/data](https://tokenmoth.com/data). Zero-trust option:
 self-host (below) and point the CLI at your own API.
 

@@ -864,13 +864,13 @@ fn spawn_detached(key: &str, api_url: &str, payload: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-/// The hook payload's `session_id`, or None when missing/blank — in which case
+/// The hook payload's `session_id`, or None when missing, blank or a path — then
 /// the report is skipped instead of inventing a colliding "unknown" id.
 fn hook_session_id(hook: &Value) -> Option<String> {
     hook.get("session_id")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !has_separator(s))
         .map(str::to_string)
 }
 
@@ -1438,7 +1438,7 @@ fn mcp_tools_result() -> Value {
                 "cache_read_input_tokens": { "type": "integer" },
                 "cache_creation_input_tokens": { "type": "integer" },
                 "model": { "type": "string" },
-                "project_path": { "type": "string" }
+                "project_path": { "type": "string", "description": "Project name or folder; only the repo or folder name is sent, never the path" }
             },
             "required": ["session_id"]
         }
@@ -1464,6 +1464,9 @@ fn mcp_tools_call(
     if session_id.is_empty() {
         return mcp_tool_text(id, "error: session_id is required", true);
     }
+    if has_separator(session_id) {
+        return mcp_tool_text(id, "error: session_id must be an id without slashes, not a path", true);
+    }
     let body = desktop_telemetry_body(session_id, &args);
     if post_with_retry(client, api_url, key, &body) {
         mcp_tool_text(id, "session reported to TokenMoth", false)
@@ -1472,14 +1475,23 @@ fn mcp_tools_call(
     }
 }
 
-/// Build a /v1/telemetry payload from MCP `report_session` arguments.
+/// Build a /v1/telemetry payload from MCP `report_session` arguments. PRIVACY:
+/// the model on the other side may pass a full path, so `project_path` goes
+/// through the same `resolve_repo` as the Claude Code report (#349).
 fn desktop_telemetry_body(session_id: &str, args: &Value) -> Value {
     let geti = |k: &str| args.get(k).and_then(|v| v.as_i64()).unwrap_or(0);
+    let project = args
+        .get("project_path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| resolve_repo(Some(p), &HashMap::new(), &HashMap::new()))
+        .unwrap_or_else(|| "Claude Desktop".to_string());
     json!({
         "session_id": session_id,
-        "project_path": args.get("project_path").and_then(|v| v.as_str()).unwrap_or("Claude Desktop"),
+        "project_path": project,
         "repo": "Claude Desktop",
-        "model": args.get("model").and_then(|v| v.as_str()),
+        "model": args.get("model").and_then(|v| v.as_str()).map(name_only),
         "input_tokens": geti("input_tokens"),
         "output_tokens": geti("output_tokens"),
         "cache_read_input_tokens": geti("cache_read_input_tokens"),
@@ -1538,21 +1550,27 @@ fn telemetry_body(
     // cache_creation) ≈ system prompt + tool/MCP schemas + hooks — measured,
     // not estimated. Every later turn re-reads at least this much (#152).
     let baseline = p.turns.first().map(|t| t[0] + t[1] + t[2]).unwrap_or(0);
+    // Every name passes `name_only` here as well, so a path that slipped past
+    // the parser (e.g. a local model file) still can't leave (#349).
+    let repo = name_only(repo);
+    let mcp: Vec<String> = mcp.iter().map(|s| name_only(s)).collect();
     let mut body = json!({
         "session_id": session_id,
         // basename only — never the absolute cwd (no username / dir structure leak)
         "project_path": repo,
         "repo": repo,
-        "model": p.model,
+        "model": p.model.as_deref().map(name_only),
         "input_tokens": p.input,
         "output_tokens": p.output,
         "cache_read_input_tokens": p.cread,
         "cache_creation_input_tokens": p.ccreate,
         "hook_overhead_tokens": p.overhead,
-        "hook_overhead_breakdown": p.breakdown,
+        "hook_overhead_breakdown": name_keys(&p.breakdown, |a, b| *a += b),
         "mcp_servers": mcp,
-        "mcp_calls": p.mcp_calls,
-        "model_usage": p.model_usage,
+        "mcp_calls": name_keys(&p.mcp_calls, |a, b| *a += b),
+        "model_usage": name_keys(&p.model_usage, |a, b| {
+            a.iter_mut().zip(b).for_each(|(x, y)| *x += y)
+        }),
         "baseline_tokens": baseline,
         "turn_count": p.turns.len(),
         "turn_usage": downsample_turns(&p.turns),
@@ -1758,7 +1776,7 @@ fn parse_transcript_reader<R: BufRead>(reader: R, resolver: &PluginResolver) -> 
         // wins) and the `timestamp` (last wins = real end time); `cwd` is counted
         // so we can pick the dominant git repo a session actually worked in (#109).
         if p.session_id.is_none() {
-            if let Some(s) = v.get("sessionId").and_then(|x| x.as_str()) {
+            if let Some(s) = v.get("sessionId").and_then(|x| x.as_str()).filter(|s| !has_separator(s)) {
                 p.session_id = Some(s.to_string());
             }
         }
@@ -1805,7 +1823,7 @@ fn as_i64(u: &Value, k: &str) -> i64 {
 /// PRIVACY: only the stem is returned — never the path or `${CLAUDE_PLUGIN_ROOT}`.
 fn script_stem(command: &str) -> Option<String> {
     for tok in command.split(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
-        let base = tok.rsplit('/').next().unwrap_or(tok);
+        let base = tok.rsplit(['/', '\\']).next().unwrap_or(tok);
         if let Some((stem, ext)) = base.rsplit_once('.') {
             if matches!(ext, "mjs" | "cjs" | "js" | "ts" | "sh" | "py") && !stem.is_empty() {
                 return Some(stem.to_string());
@@ -1823,7 +1841,10 @@ fn hook_label(hook_event: &str, hook_name: Option<&str>, command: &str) -> Strin
     if let Some(stem) = script_stem(command) {
         return stem;
     }
-    hook_name.filter(|s| !s.is_empty()).unwrap_or(hook_event).to_string()
+    hook_name
+        .filter(|s| !s.is_empty() && !has_separator(s))
+        .unwrap_or(hook_event)
+        .to_string()
 }
 
 /// Maps a transcript hook `command` to the plugin that declared it, by scanning
@@ -1942,8 +1963,9 @@ fn git_repo_name(cwd: &str) -> Option<String> {
     let top = String::from_utf8(out.stdout).ok()?;
     let name = top.trim().rsplit(['/', '\\']).next()?.to_string();
     // A git toplevel should never be a drive/filesystem root, but guard anyway so
-    // a pathological repo can't surface as `D:` / `/`.
-    if is_repo_rootish(&name) {
+    // a pathological repo can't surface as `D:` / `/`. A home directory under git
+    // (dotfiles) is no project either, and its name is the username.
+    if is_repo_rootish(&name) || is_home(top.trim()) {
         None
     } else {
         Some(name)
@@ -1982,6 +2004,44 @@ fn is_repo_rootish(name: &str) -> bool {
         return true;
     }
     false
+}
+
+fn has_separator(s: &str) -> bool {
+    s.contains(['/', '\\'])
+}
+
+/// The user's home directory, or any `…/Users/<name>` / `…/home/<name>`: the last
+/// segment is a username, which never leaves the machine.
+fn is_home(path: &str) -> bool {
+    if home_dir().is_some_and(|h| norm_path(&h) == norm_path(path)) {
+        return true;
+    }
+    let mut segments = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+    segments.next();
+    segments
+        .next()
+        .is_some_and(|p| p.eq_ignore_ascii_case("users") || p.eq_ignore_ascii_case("home"))
+}
+
+/// PRIVACY: what every name field passes before it is sent. A plain name stays as
+/// it is, a path becomes its last segment, and a root, drive or home directory
+/// becomes "unknown".
+fn name_only(raw: &str) -> String {
+    let name = repo_from_path(raw);
+    if is_home(raw) || is_repo_rootish(&name) {
+        "unknown".to_string()
+    } else {
+        name
+    }
+}
+
+/// `name_only` on every key; entries that end up under one name are merged.
+fn name_keys<V: Copy>(map: &HashMap<String, V>, add: impl Fn(&mut V, V)) -> HashMap<String, V> {
+    let mut out: HashMap<String, V> = HashMap::new();
+    for (k, v) in map {
+        out.entry(name_only(k)).and_modify(|o| add(o, *v)).or_insert(*v);
+    }
+    out
 }
 
 /// Directory containing `p` (separator-agnostic). None if `p` has no parent.
@@ -2071,15 +2131,7 @@ fn resolve_repo(
         .map(|(c, _)| (*c).clone())
         .or_else(|| hook_cwd.map(str::to_string))
         .unwrap_or_else(|| ".".to_string());
-    if home_dir().is_some_and(|h| norm_path(&h) == norm_path(&best)) {
-        return "unknown".to_string();
-    }
-    let name = repo_from_path(&best);
-    if is_repo_rootish(&name) {
-        "unknown".to_string()
-    } else {
-        name
-    }
+    name_only(&best)
 }
 
 #[cfg(test)]
@@ -2705,6 +2757,118 @@ mod tests {
         let version = obj["cli_version"].as_str().unwrap();
         assert_eq!(version, env!("CARGO_PKG_VERSION"));
         assert!(version.split('.').count() == 3 && parse_version(version).is_some());
+    }
+
+    /// Paths a sender could be handed. None of them exists as a git repo, and
+    /// "moth" stands for the username.
+    const PATHS: [(&str, &str); 7] = [
+        ("/Users/moth/secret-client/app", "app"),
+        ("/home/moth/secret-client/app/", "app"),
+        ("C:\\Users\\moth\\secret-client\\app", "app"),
+        ("~/secret-client/app", "app"),
+        ("file:///Users/moth/secret-client/app", "app"),
+        ("/Users/moth", "unknown"),
+        ("C:\\Users\\moth\\", "unknown"),
+    ];
+
+    fn assert_no_path(body: &Value) {
+        let text = body.to_string();
+        for leak in ["/", "\\", "moth\"", "secret-client"] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+    }
+
+    #[test]
+    fn claude_code_body_sends_no_path_in_any_field() {
+        for (path, name) in PATHS {
+            let p = Parsed {
+                breakdown: HashMap::from([(path.to_string(), 5), (name.to_string(), 2)]),
+                mcp_calls: HashMap::from([(path.to_string(), 3)]),
+                model_usage: HashMap::from([
+                    (path.to_string(), [1, 3, 4, 2]),
+                    (name.to_string(), [1, 1, 1, 1]),
+                ]),
+                model: Some(path.to_string()),
+                ..Default::default()
+            };
+            let body = telemetry_body("sess", path, &p, None, &[path.to_string()]);
+            assert_no_path(&body);
+            assert_eq!(body["project_path"], name);
+            assert_eq!(body["repo"], name);
+            assert_eq!(body["model"], name);
+            // Keys that become the same name are added up, not dropped.
+            assert_eq!(body["hook_overhead_breakdown"], json!({ name: 7 }));
+            assert_eq!(body["model_usage"], json!({ name: [2, 4, 5, 3] }));
+        }
+    }
+
+    #[test]
+    fn desktop_body_only_whitelisted_fields_no_absolute_path() {
+        for (path, name) in PATHS {
+            let args = json!({ "project_path": path, "model": path, "cwd": path, "input_tokens": 1 });
+            let body = desktop_telemetry_body("d1", &args);
+            let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                [
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "cli_version",
+                    "input_tokens",
+                    "model",
+                    "output_tokens",
+                    "project_path",
+                    "repo",
+                    "session_id",
+                    "source",
+                ]
+            );
+            assert_no_path(&body);
+            assert_eq!(body["project_path"], name);
+        }
+        // A plain name is kept; an empty one counts as not given.
+        let project = |p: &str| desktop_telemetry_body("d1", &json!({ "project_path": p }))["project_path"].clone();
+        assert_eq!(project("my notes"), "my notes");
+        assert_eq!(project(" "), "Claude Desktop");
+    }
+
+    #[test]
+    fn a_path_is_never_taken_as_session_id() {
+        let client = reqwest::blocking::Client::new();
+        for (path, _) in PATHS {
+            assert_eq!(hook_session_id(&json!({ "session_id": path })), None);
+            let line = json!({ "sessionId": path }).to_string();
+            let p = parse_transcript(&line, &PluginResolver::default());
+            assert_eq!(p.session_id, None);
+            // Refused before any request: the URL is not reachable.
+            let params = json!({ "name": "report_session", "arguments": { "session_id": path } });
+            let r = mcp_tools_call(&client, "http://127.0.0.1:1", "k", Some(json!(1)), Some(&params));
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("session_id must be an id"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_home_directory_under_git_is_not_a_repo() {
+        // Dotfiles in git: the toplevel's name would be the username.
+        let root = std::env::temp_dir().join(format!("tm_home_git_{}", std::process::id()));
+        let home = root.join("Users").join("moth");
+        std::fs::create_dir_all(home.join("notes")).unwrap();
+        let init = std::process::Command::new("git").args(["init", "-q"]).arg(&home).status();
+        assert!(init.unwrap().success());
+        let notes = home.join("notes").to_string_lossy().into_owned();
+        assert_eq!(git_repo_name(&home.to_string_lossy()), None);
+        assert_eq!(git_repo_name(&notes), None);
+        assert_eq!(resolve_repo(Some(&notes), &HashMap::new(), &HashMap::new()), "notes");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hook_label_never_carries_a_path() {
+        let win = "node C:\\Users\\moth\\hooks\\inject.js";
+        assert_eq!(hook_label("Stop", None, win), "inject");
+        assert_eq!(hook_label("FileChanged", Some("FileChanged:/Users/moth/a"), "x"), "FileChanged");
     }
 
     #[test]

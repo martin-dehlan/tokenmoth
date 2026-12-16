@@ -9,11 +9,12 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
 };
 
-// Single source of truth for this page: telemetry_body() in
-// backend/crates/cli/src/main.rs. If a field is added there, add it here.
+// Single source of truth for this page: telemetry_body() and, for Claude Desktop,
+// desktop_telemetry_body() in backend/crates/cli/src/main.rs. If a field is added
+// there, add it here.
 const SENT: { field: string; note: string }[] = [
-  { field: "session id", note: "random id of the Claude Code session, used to de-duplicate" },
-  { field: "repo name", note: "basename only, e.g. \"tokenmoth\", never the absolute path" },
+  { field: "session id", note: "random id of the session, used to de-duplicate" },
+  { field: "repo name", note: "basename only, e.g. \"tokenmoth\", never the absolute path; outside a git repo, the folder's name" },
   { field: "model names", note: "which Claude models the session used" },
   { field: "token counts", note: "input, output, cache read and cache creation, as plain integers" },
   { field: "hook overhead", note: "total + per-hook token cost; includes hook/plugin names" },
@@ -21,12 +22,13 @@ const SENT: { field: string; note: string }[] = [
   { field: "turn series", note: "token counts per turn (downsampled), for the session chart" },
   { field: "end time", note: "when the session ended" },
   { field: "CLI version", note: "version of the TokenMoth CLI, e.g. \"0.1.9\", to see which versions are in use" },
+  { field: "source", note: "Claude Desktop sessions only: the fixed value \"desktop_mcp\"" },
 ];
 
 const NEVER = [
   "transcript content: prompts, completions, thinking",
   "your code, diffs or file contents",
-  "file paths, directory names, usernames",
+  "file paths, parent folder names, usernames",
   "git remotes, branches, commit messages",
   "environment variables or credentials",
 ];
@@ -112,10 +114,10 @@ export default function DataPage() {
               ))}
             </ul>
             <p className="mt-5 text-[12px] text-faint leading-relaxed max-w-lg">
-              Enforced in code, not just promised: the payload is built by a single whitelist
-              function, and a unit test
-              (<span className="font-mono">telemetry_body_only_whitelisted_fields_no_absolute_path</span>)
-              fails the build if a field is added or an absolute path slips through.
+              Enforced in code, not just promised: each payload is built by one whitelist
+              function, and unit tests
+              (such as <span className="font-mono break-all">telemetry_body_only_whitelisted_fields_no_absolute_path</span>)
+              fail the build if a field is added or an absolute path slips through.
             </p>
           </Section>
 
