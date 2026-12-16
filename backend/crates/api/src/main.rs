@@ -276,8 +276,8 @@ struct Telemetry {
     /// "desktop_mcp" (#82). Omitted by older clients → defaults hook-side.
     #[serde(default)]
     source: Option<String>,
-    /// Version of the CLI that sent this, `x.y.z` (#345). Omitted by every CLI so
-    /// far; another shape is stored as null, never refused.
+    /// Version of the CLI that sent this, `x.y.z` (#345). Omitted by CLIs up to
+    /// 0.1.9; another shape is stored as null, never refused.
     #[serde(default)]
     cli_version: Option<serde_json::Value>,
 }

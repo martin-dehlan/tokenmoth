@@ -20,6 +20,7 @@ const SENT: { field: string; note: string }[] = [
   { field: "MCP servers", note: "server names + call counts; no arguments, no results" },
   { field: "turn series", note: "token counts per turn (downsampled), for the session chart" },
   { field: "end time", note: "when the session ended" },
+  { field: "CLI version", note: "version of the TokenMoth CLI, e.g. \"0.1.9\", to see which versions are in use" },
 ];
 
 const NEVER = [

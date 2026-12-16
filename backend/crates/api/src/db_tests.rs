@@ -1589,7 +1589,7 @@ async fn ingest_stores_a_well_formed_cli_version_and_nulls_the_rest() {
     };
     for (sent, stored) in [
         (serde_json::json!("9.0.1"), Some("9.0.1")),
-        (serde_json::Value::Null, None), // what every released CLI amounts to
+        (serde_json::Value::Null, None), // what CLIs up to 0.1.9 amount to
         (serde_json::json!("/Users/moth/x"), None),
         (serde_json::json!("9.0.1-beta"), None),
         (serde_json::json!("9.0.10000"), None),
