@@ -18,7 +18,7 @@ const SENT: { field: string; note: string }[] = [
   { field: "model names", note: "which Claude models the session used" },
   { field: "token counts", note: "input, output, cache read and cache creation, as plain integers" },
   { field: "hook overhead", note: "total + per-hook token cost; includes hook/plugin names" },
-  { field: "MCP servers", note: "server names + call counts; no arguments, no results" },
+  { field: "MCP servers", note: "names of the servers loaded in the project, used or not, + call counts; no arguments, no results" },
   { field: "turn series", note: "token counts per turn (downsampled), the number of turns and the size of the first request, for the session chart" },
   {
     field: "usage split",

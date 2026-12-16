@@ -125,8 +125,8 @@ export const subprocessors: Subprocessor[] = [
   {
     name: "Anthropic",
     purpose: {
-      de: "Claude Code und Claude Desktop erzeugen die Nutzungsdaten lokal; TokenMoth sendet keine Transcripts/PII an Anthropic",
-      en: "Claude Code and Claude Desktop create the usage data locally. TokenMoth sends no transcripts/PII to Anthropic",
+      de: "Claude Code erzeugt die Nutzungsdaten lokal, in Claude Desktop übergibt Claude sie an unser lokales Tool; TokenMoth sendet keine Transcripts/PII an Anthropic",
+      en: "Claude Code creates the usage data locally. In Claude Desktop, Claude passes it to our local tool. TokenMoth sends no transcripts/PII to Anthropic",
     },
     region: {
       de: "USA (nur clientseitig durch Nutzer:in selbst)",

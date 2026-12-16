@@ -118,7 +118,10 @@ function En() {
       <p>
         The Claude Desktop tool sends the session ID, token counts in total, the model name, the
         project or folder name if Claude gives one, a fixed label for Claude Desktop and the CLI
-        version. Our server records the time. It also calculates the estimated cost from this data. If you merge repositories
+        version. Our server records the time.
+      </p>
+      <p>
+        Our server calculates the estimated cost of every session from this data. If you merge repositories
         into a group, in the dashboard or with <code>tokenmoth group</code>, we also store the
         group&apos;s name and its repositories.
       </p>
@@ -279,8 +282,11 @@ function De() {
       <p>
         Das Tool für Claude Desktop sendet die Session-ID, Token-Anzahlen insgesamt, den Modellnamen,
         den Projekt- oder Ordnernamen, falls Claude einen angibt, eine feste Kennzeichnung für Claude
-        Desktop und die CLI-Version. Den Zeitpunkt hält unser Server fest. Er berechnet aus diesen
-        Daten auch die geschätzten Kosten. Fasst du Repositories zu einer Gruppe zusammen, im Dashboard oder mit{" "}
+        Desktop und die CLI-Version. Den Zeitpunkt hält unser Server fest.
+      </p>
+      <p>
+        Die geschätzten Kosten jeder Session berechnet unser Server aus diesen Daten. Fasst du
+        Repositories zu einer Gruppe zusammen, im Dashboard oder mit{" "}
         <code>tokenmoth group</code>, speichern wir auch den Namen der Gruppe und ihre Repositories.
       </p>
       <p>
