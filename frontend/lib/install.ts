@@ -64,6 +64,11 @@ export function recountCommands(apiUrl: string): [update: string, importAgain: s
   return [update, backfillCommand("npm", apiUrl)];
 }
 
+// Turns on the limits per repo (#346). It reads the key setup saved.
+export function limitsCommand(apiUrl: string): string {
+  return `${NPX} limits on --api-url ${apiUrl}`;
+}
+
 // Short caption shown under the install block. Only the script path has caveats
 // (PowerShell on Windows); npm is the same everywhere.
 export function methodNote(method: Method, os: Os): string | null {

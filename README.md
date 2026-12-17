@@ -123,6 +123,8 @@ psql "$DATABASE_URL" -f seed.sql   # creates dev key tm_user_123
 |--------|------------------|-----------------|------------------------------|
 | GET    | `/health`        | none            | —                            |
 | POST   | `/v1/telemetry`  | `Bearer <key>`  | aggregated session usage JSON |
+| POST   | `/v1/limits`     | `Bearer <key>`  | limit percentages of a session (opt-in) |
+| DELETE | `/v1/limits`     | `Bearer <key>`  | — (turns it off, deletes the readings) |
 
 ## CLI — install the hook
 
@@ -170,6 +172,18 @@ background and returns instantly so SessionEnd never blocks — the orphaned chi
 the transcript and POSTs usage. Repo name is auto-detected per project.
 
 Remove the hook cleanly with `tokenmoth uninstall` (touches only tokenmoth's entry).
+
+### Limits per repo (opt-in)
+
+`tokenmoth limits on` shows in the dashboard which repo used up your weekly and 5-hour
+limit. Claude Code passes the limit percentages only to its
+[status line](https://code.claude.com/docs/en/statusline), so this wraps the status line
+command in `~/.claude/settings.json`: yours keeps running with the same input and output.
+`tokenmoth limits off` (or `uninstall`) puts it back; `off` also deletes the readings on the
+server. A `statusLine` in a project's own settings overrides the one in your user settings,
+so nothing is recorded in that project. On Windows, turn it off before you remove the binary or
+clear the npx cache, else the status line stays empty. The split is an estimate, because the limits also
+include use outside Claude Code. Every sent field: [tokenmoth.com/data](https://tokenmoth.com/data#limits).
 
 ## Frontend — run the dashboard
 

@@ -19,6 +19,8 @@ import type {
   SessionUsage,
   Trends,
   Budget,
+  Limits,
+  LimitWindow,
 } from "./types";
 
 // Wire format from GET /v1/repos (snake_case).
@@ -308,6 +310,40 @@ export async function fetchTrends(accessToken: string, since = "30d"): Promise<T
       previousSessions: d.previous_sessions,
     };
   } catch {
+    return null;
+  }
+}
+
+// ---- share of the Claude limits per repo (GET /v1/limits, #346) -------------
+
+type ApiLimitWindow = {
+  used_pct: number;
+  resets_at: string;
+  repos: { repo: string; pct: number }[];
+  other_pct: number;
+};
+
+/** null = could not be read, which is not the same as "not turned on". */
+export async function fetchLimits(accessToken: string): Promise<Limits | null> {
+  const window = (w: ApiLimitWindow | null): LimitWindow | null =>
+    w && { usedPct: w.used_pct, resetsAt: w.resets_at, repos: w.repos, otherPct: w.other_pct };
+  try {
+    const res = await fetch(`${API_URL}/v1/limits`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      readFailure("limits", { status: res.status });
+      return null;
+    }
+    const d = (await res.json()) as {
+      on: boolean;
+      five_hour: ApiLimitWindow | null;
+      seven_day: ApiLimitWindow | null;
+    };
+    return { on: d.on, fiveHour: window(d.five_hour), sevenDay: window(d.seven_day) };
+  } catch (e) {
+    readFailure("limits", { thrown: e });
     return null;
   }
 }

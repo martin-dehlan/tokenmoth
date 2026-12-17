@@ -31,6 +31,14 @@ const SENT: { field: string; note: string }[] = [
   { field: "source", note: "Claude Desktop sessions only: the fixed value \"desktop_mcp\"" },
 ];
 
+// Only while `tokenmoth limits` is on: reading_body() in backend/crates/cli/src/limits.rs.
+const SENT_LIMITS: { field: string; note: string }[] = [
+  { field: "session id", note: "the same id as in the summary" },
+  { field: "repo name", note: "the same name as in the summary, never the path" },
+  { field: "percentages", note: "how much of your 5-hour and weekly limit is used" },
+  { field: "reset times", note: "when each of the two limits resets" },
+];
+
 const NEVER = [
   "transcript content: prompts, completions, thinking",
   "your code, diffs or file contents",
@@ -39,9 +47,9 @@ const NEVER = [
   "environment variables or credentials",
 ];
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
+function Section({ label, id, children }: { label: string; id?: string; children: React.ReactNode }) {
   return (
-    <section className="px-4 sm:px-8 py-7 border-t border-hair first:border-t-0">
+    <section id={id} className="px-4 sm:px-8 py-7 border-t border-hair first:border-t-0">
       <div className="text-[10px] uppercase tracking-label text-faint mb-4">{label}</div>
       {children}
     </section>
@@ -94,6 +102,29 @@ export default function DataPage() {
                 ))}
               </tbody>
             </table>
+          </Section>
+
+          <Section label="opt-in: limits per repo" id="limits">
+            <p className="text-ui text-muted leading-relaxed max-w-lg">
+              Off unless you run <span className="font-mono">tokenmoth limits on</span>. It then
+              sends your limits whenever a percentage changes. Claude Code hands them to its status
+              line, so the command runs there, together with the status line you already have.
+            </p>
+            <table className="mt-3 w-full text-ui leading-relaxed">
+              <tbody>
+                {SENT_LIMITS.map((r) => (
+                  <tr key={r.field} className="border-t border-hair first:border-t-0 align-top">
+                    <td className="py-2 pr-4 font-mono text-ink whitespace-nowrap">{r.field}</td>
+                    <td className="py-2 text-muted">{r.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-3 text-ui text-muted leading-relaxed max-w-lg">
+              <span className="font-mono">npx -y tokenmoth@latest limits off</span> restores your
+              status line and deletes these readings from our server. On
+              Windows, run it before you remove the CLI or clear the npx cache.
+            </p>
           </Section>
 
           <Section label="verify it yourself">

@@ -121,6 +121,13 @@ function En() {
         version. Our server records the time.
       </p>
       <p>
+        Only if you turn it on with <code>tokenmoth limits on</code>, the CLI also sends how much of
+        your 5-hour and weekly Claude limit is used, in percent, and when each limit resets, with the
+        session ID and the repository or folder name. It sends this whenever a percentage changes. Our
+        server records the time and estimates the share of each repository.{" "}
+        <code>tokenmoth limits off</code> deletes this data.
+      </p>
+      <p>
         Our server calculates the estimated cost of every session from this data. If you merge repositories
         into a group, in the dashboard or with <code>tokenmoth group</code>, we also store the
         group&apos;s name and its repositories.
@@ -283,6 +290,14 @@ function De() {
         Das Tool für Claude Desktop sendet die Session-ID, Token-Anzahlen insgesamt, den Modellnamen,
         den Projekt- oder Ordnernamen, falls Claude einen angibt, eine feste Kennzeichnung für Claude
         Desktop und die CLI-Version. Den Zeitpunkt hält unser Server fest.
+      </p>
+      <p>
+        Nur wenn du es mit <code>tokenmoth limits on</code> einschaltest, sendet die CLI außerdem, wie
+        viel Prozent deines 5-Stunden- und deines Wochenlimits bei Claude verbraucht sind und wann
+        jedes Limit zurückgesetzt wird, zusammen mit der Session-ID und dem Namen des Repositorys oder
+        Ordners. Sie sendet das, sobald sich ein Prozentwert ändert. Unser Server hält den Zeitpunkt
+        fest und schätzt den Anteil jedes Repositorys. <code>tokenmoth limits off</code> löscht diese
+        Daten.
       </p>
       <p>
         Die geschätzten Kosten jeder Session berechnet unser Server aus diesen Daten. Fasst du
