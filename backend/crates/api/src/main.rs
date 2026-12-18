@@ -458,16 +458,16 @@ fn router(state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .route("/v1/telemetry", post(ingest))
         .route("/v1/repos", get(list_repos))
-        .route("/v1/repos/:name/series", get(repo_series))
+        .route("/v1/repos/{name}/series", get(repo_series))
         .route(
             "/v1/repo-groups",
             get(list_repo_groups).post(create_repo_group),
         )
         .route(
-            "/v1/repo-groups/:group",
+            "/v1/repo-groups/{group}",
             axum::routing::delete(delete_repo_group),
         )
-        // The static path wins over `:group`, so it also answers DELETE for a
+        // The static path wins over `{group}`, so it also answers DELETE for a
         // group that is literally named "suggestions".
         .route(
             "/v1/repo-groups/suggestions",
@@ -478,12 +478,12 @@ fn router(state: AppState) -> Router {
         .route("/v1/series", get(account_series))
         .route("/v1/dashboard", get(dashboard))
         .route("/v1/sessions", get(list_sessions))
-        .route("/v1/session/:id", get(get_session))
+        .route("/v1/session/{id}", get(get_session))
         .route("/v1/models", get(list_models))
         .route("/v1/trends", get(trends))
         .route("/v1/export", get(export))
         .route("/v1/keys", get(list_keys).post(create_key))
-        .route("/v1/keys/:id/revoke", post(revoke_key))
+        .route("/v1/keys/{id}/revoke", post(revoke_key))
         .route("/v1/me", get(me).delete(delete_me))
         .route("/v1/budget", get(get_budget).put(put_budget))
         .route(
