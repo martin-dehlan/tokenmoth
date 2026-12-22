@@ -12,6 +12,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The demo recording branch has no auth gate: never deploy it.
+bash "$ROOT/scripts/check_demo_branch.sh"
 # A token passed in the environment wins over .env.tools.
 if [ -z "${VERCEL_TOKEN:-}" ] && [ -f "$ROOT/.env.tools" ]; then set -a; . "$ROOT/.env.tools"; set +a; fi
 : "${VERCEL_TOKEN:?set VERCEL_TOKEN}"

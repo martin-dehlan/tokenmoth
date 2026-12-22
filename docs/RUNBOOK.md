@@ -81,7 +81,8 @@ scripts/deploy-web.sh
 It runs `vercel deploy --prod --archive=tgz` from the repo root. `.vercelignore` limits
 the upload to `frontend/`, and `--archive=tgz` keeps it to one file. Without that, the
 Hobby plan's 5000-files-per-day upload cap runs out fast. The script masks tokens in
-the CLI output.
+the CLI output. It stops when the checkout carries the demo recording code
+(`scripts/check_demo_branch.sh`), and it needs `origin/main` fetched for that.
 
 ### Ops read (edge function)
 
