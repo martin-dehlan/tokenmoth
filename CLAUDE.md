@@ -154,6 +154,7 @@ python3 scripts/check_env.py --tree --process-env  # repo root: no secret in a N
 bash scripts/check_design_md.sh origin/main       # repo root: a new page or token change has a DESIGN.md
 python3 scripts/check_copy.py <built page.html>                   # before a prod deploy of changed public copy: no AI tells (English, 5/5)
 python3 scripts/check_prices.py <built page.html>                 # same time, every language: TokenMoth sells nothing (store/facts.json "plans": []), so any price, plan or trial claim fails
+bash scripts/check_demo_branch.sh origin/main     # no demo recording code (auth bypass) here; deploy-web.sh runs it too
 bash scripts/check_secrets.sh origin/main         # secret hygiene (hook, CI, .gitignore, history)
 bash <skills>/sync.sh --check --stack web .       # scripts still match the skills repo
 <skills>/upgrade-app.sh --stack web .             # no root package.json, so the stack is passed

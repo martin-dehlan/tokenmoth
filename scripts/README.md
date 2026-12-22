@@ -19,12 +19,25 @@ demo/recording branch  ──►  record-demo.mjs  ──►  recordings/demo.we
    fixtures (`frontend/lib/data.ts`) with no backend or DB. The env modules still
    need `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and
    `NEXT_PUBLIC_TOKENMOTH_API_URL` set (placeholders work: `frontend/.env.ci.example`).
-   This branch is throwaway — never merge it.
+   Never merge or deploy this branch (see *Keeping the branch out of production*).
 2. **Record:** `node scripts/record-demo.mjs`
    Reuses a running dev server at `http://localhost:3000`, else boots
    `next dev` itself. Writes `recordings/demo.webm`.
 3. **Encode:** `scripts/encode-demo.sh` (Git Bash on Windows).
    Writes `docs/demo/tokenmoth-demo.mp4` and `.gif`.
+
+## Keeping the branch out of production
+
+`scripts/check_demo_branch.sh` fails on demo recording code. `scripts/deploy-web.sh`
+runs it before every deploy and CI runs it on every PR. GitHub does not require the CI
+check on `main`, so a red run is a stop sign, not a lock. When you re-create or extend
+the branch, keep the three things the check looks for:
+
+- the branch name starts with `demo/`,
+- the commit subject ends with `[DO NOT MERGE]`, on the newest commit too,
+- each bypass or fixture edit in `frontend/` has a `[demo/recording]` comment.
+
+The branch is public once pushed: fictional data only, no real repo names or keys.
 
 ## Tooling / versions
 
