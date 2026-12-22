@@ -23,7 +23,8 @@ case "$branch" in demo/*) fail "branch '$branch' is a demo branch" ;; esac
 # An unknown base must not pass as "no marked commits".
 git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null \
   || { echo "check_demo_branch: base '$BASE' not found, run 'git fetch origin'" >&2; exit 2; }
-marked="$(git log --format='%h %s' "$BASE..HEAD" | grep -F '[DO NOT MERGE]' || true)"
+log="$(git log --format='%h %s' "$BASE..HEAD")" || { echo "check_demo_branch: git log failed" >&2; exit 2; }
+marked="$(grep -F '[DO NOT MERGE]' <<<"$log" || true)"
 [ -z "$marked" ] || fail "commits marked DO NOT MERGE:
 $marked"
 

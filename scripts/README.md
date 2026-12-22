@@ -37,6 +37,10 @@ the branch, keep the three things the check looks for:
 - the commit subject ends with `[DO NOT MERGE]`, on the newest commit too,
 - each bypass or fixture edit in `frontend/` has a `[demo/recording]` comment.
 
+The guard only exists on a branch based on a `main` that has it. The demo branches from
+June 2026 are older: rebase or re-create them on `main` before use. A hand-typed
+`vercel deploy` skips the guard, so never run it from a demo checkout.
+
 The branch is public once pushed: fictional data only, no real repo names or keys.
 
 ## Tooling / versions
