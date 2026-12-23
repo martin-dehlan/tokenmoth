@@ -391,6 +391,9 @@ pub fn cmd_statusline(send: bool) -> anyhow::Result<()> {
     let _ = std::io::stdin().read_to_end(&mut input);
     let status: Value = serde_json::from_slice(&input).unwrap_or(Value::Null);
     if send {
+        if cfg!(windows) && std::env::var_os(RELAYED).is_none() {
+            return spawn_sender(&input, true).map(drop);
+        }
         return send_reading(&state.api_url, &status);
     }
 
@@ -529,8 +532,9 @@ fn is_new(sent: &mut Vec<(String, Value)>, body: &Value) -> bool {
 }
 
 /// Claude Code cancels a status line command when the next update comes, so the
-/// request runs in a process of its own. Noted before it is sent: with the API down,
-/// each reading is tried once, and the next one carries the newer percentage anyway.
+/// request runs in a process of its own. Noted once that one has its input and not when
+/// it succeeded: with the API down, each reading is tried once, and the next one carries
+/// the newer percentage anyway.
 fn send_in_background(status: &Value, input: &[u8]) -> anyhow::Result<()> {
     let Some(body) = reading_body(status, "") else {
         return Ok(());
@@ -540,20 +544,35 @@ fn send_in_background(status: &Value, input: &[u8]) -> anyhow::Result<()> {
     if !is_new(&mut sent, &body) {
         return Ok(());
     }
-    atomic_write(&path, &serde_json::to_string(&sent)?, Some(0o600))?;
+    let mut child = spawn_sender(input, false)?;
+    if cfg!(windows) {
+        child.wait()?; // the relay, gone as soon as it started the sender
+    }
+    atomic_write(&path, &serde_json::to_string(&sent)?, Some(0o600))
+}
 
+/// Set for the process that sends, on Windows.
+const RELAYED: &str = "TOKENMOTH_RELAYED";
+
+/// Starts `statusline --send` where the cancel cannot reach it. Unix: a process group of
+/// its own. Windows ends every process below the status line, found through their parents,
+/// so the first `--send` only starts a second one and exits: that one has no parent left.
+fn spawn_sender(input: &[u8], relayed: bool) -> anyhow::Result<std::process::Child> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["statusline", "--send"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if relayed {
+        cmd.env(RELAYED, "1");
+    }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input);
     }
-    Ok(()) // not waited for, on purpose
+    Ok(child)
 }
 
 #[cfg(test)]

@@ -208,6 +208,56 @@ fn a_reading_in_powershell() {
     assert_eq!(home.settings(), mine);
 }
 
+/// Claude Code ends a running status line, with every process below it, when the next
+/// update comes. The sender has to outlive that, or the reading is lost.
+#[cfg(windows)]
+#[test]
+fn a_cancelled_status_line_does_not_stop_the_sender() {
+    let (url, rx) = api(|| {});
+    let slow = json!({ "statusLine": { "type": "command", "command": "sleep 20" } });
+    let home = Home::new("cancel", &slow);
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    // From here an API that never answers, so the sender waits for it.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let state = std::fs::read_to_string(home.state()).unwrap();
+    let silent_url = format!("http://{}", silent.local_addr().unwrap());
+    std::fs::write(home.state(), state.replace(&url, &silent_url)).unwrap();
+
+    let input = json!({ "session_id": "s1", "cwd": home.0,
+        "rate_limits": { "seven_day": { "used_percentage": 5, "resets_at": 1_900_000_000 } } });
+    let mut line = home
+        .command(BIN, &["statusline"])
+        .env("MSYSTEM", "MINGW64")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = line.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let (mut sender, _) = silent.accept().unwrap();
+    let pid = line.id().to_string();
+    let killed = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid])
+        .output()
+        .unwrap();
+    assert!(killed.status.success(), "{killed:?}");
+    let _ = line.wait();
+    // Reads the request, then waits: a living sender keeps the connection open.
+    sender
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let end = loop {
+        match sender.read(&mut [0; 4096]) {
+            Ok(0) => break "closed".to_string(),
+            Ok(_) => {}
+            Err(e) => break format!("{:?}", e.kind()),
+        }
+    };
+    assert_eq!(end, "TimedOut", "the sender was killed");
+}
+
 #[test]
 fn a_change_made_during_the_request_survives() {
     let settings = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
