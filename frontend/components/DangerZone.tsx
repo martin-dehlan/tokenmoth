@@ -41,15 +41,23 @@ export default function DangerZone() {
       <div>
         <h3 className="text-[12px] font-medium text-ink mb-1">Export your data</h3>
         <p className="text-[12px] text-muted mb-3">
-          Download all recorded sessions as CSV or JSON (right of access &amp; data portability,
-          GDPR Art. 15/20).
+          Download your sessions, their tokens per model and subagent, and your limit readings
+          (right of access &amp; data portability, GDPR Art. 15/20). JSON is one file, CSV one file
+          per table. A session marked <span className="font-mono">old_estimate</span> was counted by
+          an older CLI version.
         </p>
-        <div className="flex gap-2">
-          <a href="/api/export?format=csv&since=all" download className="btn text-muted">
-            Export CSV
-          </a>
+        <div className="flex flex-wrap gap-2">
           <a href="/api/export?format=json&since=all" download className="btn text-muted">
             Export JSON
+          </a>
+          <a href="/api/export?format=csv&since=all" download className="btn text-muted">
+            Sessions CSV
+          </a>
+          <a href="/api/export?format=csv&data=models&since=all" download className="btn text-muted">
+            Models CSV
+          </a>
+          <a href="/api/export?format=csv&data=limits&since=all" download className="btn text-muted">
+            Limits CSV
           </a>
         </div>
       </div>

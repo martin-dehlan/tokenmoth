@@ -11,6 +11,12 @@ use std::hash::Hash;
 /// The counting version (see migration 0019) from which totals are correct.
 pub const CORRECT_COUNTING: i16 = 2;
 
+/// Counted by a CLI before #344 and not imported again since. Desktop sessions
+/// are reported by the model itself: importing cannot correct those.
+pub fn is_old_estimate(counting_version: i16, source: &str) -> bool {
+    counting_version < CORRECT_COUNTING && source != "desktop_mcp"
+}
+
 const MAX_BUCKETS: usize = 200;
 const MAX_MODEL_LEN: usize = 200;
 
@@ -150,6 +156,71 @@ const USAGE_SQL: &str = concat!(
         group by 1, 2, 3, 4, 5, 6
     "#
 );
+
+/// One line per session, model and price condition; a session has at least one.
+const EXPORT_SQL: &str = concat!(
+    r#"
+        select t.session_id, t.repo, coalesce(t.model, '') as session_model,
+               t.input_tokens as session_input, t.output_tokens as session_output,
+               t.cache_read_input_tokens as session_cache_read,
+               t.cache_creation_input_tokens as session_cache_creation,
+               t.ended_at, t.counting_version, t.source,
+               l.model, l.subagent, l.fast, l.over_100k,
+               l.input          as input_tokens,
+               l.output         as output_tokens,
+               l.cache_read     as cache_read_input_tokens,
+               l.cache_write_5m as cache_creation_5m_input_tokens,
+               l.cache_write_1h as cache_creation_1h_input_tokens
+        from "#,
+    usage_lines!(),
+    r#"
+        where t.user_id = $1 and ($2::timestamptz is null or t.ended_at >= $2)
+        order by t.ended_at desc, t.session_id, l.subagent, l.model, l.fast, l.over_100k
+    "#
+);
+
+#[derive(sqlx::FromRow, Serialize)]
+pub struct ExportLine {
+    pub model: String,
+    pub subagent: bool,
+    pub fast: bool,
+    pub over_100k: bool,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_input_tokens: i64,
+    pub cache_creation_5m_input_tokens: i64,
+    pub cache_creation_1h_input_tokens: i64,
+}
+
+/// A usage line with the session it belongs to.
+#[derive(sqlx::FromRow)]
+pub struct ExportUsageRow {
+    pub session_id: String,
+    pub repo: String,
+    pub session_model: String,
+    pub session_input: i64,
+    pub session_output: i64,
+    pub session_cache_read: i64,
+    pub session_cache_creation: i64,
+    pub ended_at: DateTime<Utc>,
+    pub counting_version: i16,
+    pub source: String,
+    #[sqlx(flatten)]
+    pub line: ExportLine,
+}
+
+/// Every session of the user since `cutoff`, newest first, its lines in a row.
+pub async fn export_rows(
+    db: &PgPool,
+    user_id: uuid::Uuid,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<Vec<ExportUsageRow>, sqlx::Error> {
+    sqlx::query_as(EXPORT_SQL)
+        .bind(user_id)
+        .bind(cutoff)
+        .fetch_all(db)
+        .await
+}
 
 /// Usage of one repo (or group), time bucket, model and price condition.
 #[derive(sqlx::FromRow)]
