@@ -26,8 +26,6 @@ const apiEnv = {
   // The local stack's throwaway secret key: DELETE /v1/me deletes the Auth user (#328).
   SUPABASE_SECRET_KEY: env.secretKey,
   BIND_ADDR: new URL(env.apiUrl).host,
-  POSTHOG_KEY: "",
-  POSTHOG_HOST: "",
   TOKENMOTH_BOOTSTRAP_KEY: "",
   TOKENMOTH_BOOTSTRAP_EMAIL: "",
   TOKENMOTH_RATE_PER_MIN: "10000",

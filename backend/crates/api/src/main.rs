@@ -697,8 +697,7 @@ async fn ingest(
 
     // 0 rows affected on conflict → the session_id already belongs to another
     // user, or the row was counted by a newer CLI. Return success without
-    // leaking that the id exists (and skip the analytics event — nothing was
-    // ingested for this caller).
+    // leaking that the id exists.
     if res.rows_affected() == 0 {
         tracing::warn!(
             session_id = %t.session_id,
@@ -706,53 +705,9 @@ async fn ingest(
             counting_version = t.counting_version,
             "ingest skipped: session_id owned by another user, or stored with a newer counting version"
         );
-        return Ok(ACCEPTED);
     }
 
-    // Product analytics: ingestion milestone (#26). Fire-and-forget, env-gated.
-    posthog_capture(
-        user_id.to_string(),
-        "session_tracked",
-        session_tracked_props(&t),
-    );
-
     Ok(ACCEPTED)
-}
-
-/// What `session_tracked` sends to PostHog. No repo name: it never goes to
-/// analytics (owner decision on #230).
-fn session_tracked_props(t: &Telemetry) -> serde_json::Value {
-    serde_json::json!({
-        "model": t.model,
-        "input_tokens": t.input_tokens,
-        "output_tokens": t.output_tokens,
-        "cache_read_input_tokens": t.cache_read_input_tokens,
-        "cache_creation_input_tokens": t.cache_creation_input_tokens,
-    })
-}
-
-/// Fire-and-forget PostHog event capture (#26). No-op unless POSTHOG_KEY is set;
-/// never blocks or fails the request.
-fn posthog_capture(distinct_id: String, event: &'static str, properties: serde_json::Value) {
-    let key = match std::env::var("POSTHOG_KEY") {
-        Ok(k) if !k.is_empty() => k,
-        _ => return,
-    };
-    let host =
-        std::env::var("POSTHOG_HOST").unwrap_or_else(|_| "https://eu.i.posthog.com".to_string());
-    tokio::spawn(async move {
-        let body = serde_json::json!({
-            "api_key": key,
-            "event": event,
-            "distinct_id": distinct_id,
-            "properties": properties,
-        });
-        let _ = reqwest::Client::new()
-            .post(format!("{}/capture/", host.trim_end_matches('/')))
-            .json(&body)
-            .send()
-            .await;
-    });
 }
 
 // ---- GET /v1/repos : per-repo rollups for the dashboard -------------------
@@ -2854,32 +2809,6 @@ mod db_tests;
 mod tests {
     use super::*;
     use std::time::Duration;
-
-    #[test]
-    fn session_tracked_sends_no_repo_name() {
-        let t: Telemetry = serde_json::from_value(serde_json::json!({
-            "session_id": "s1",
-            "project_path": "client-x",
-            "repo": "client-x",
-            "model": "claude-opus-5-5",
-            "input_tokens": 1,
-        }))
-        .unwrap();
-        let props = session_tracked_props(&t);
-        let mut keys: Vec<_> = props.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "cache_creation_input_tokens",
-                "cache_read_input_tokens",
-                "input_tokens",
-                "model",
-                "output_tokens",
-            ]
-        );
-        assert!(!props.to_string().contains("client-x"));
-    }
 
     fn suggest(repos: &[(&str, i64)], aliases: &[(&str, &str)]) -> Vec<(String, Vec<String>)> {
         let repos = repos
