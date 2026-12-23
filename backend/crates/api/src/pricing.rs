@@ -4,7 +4,7 @@
 //! `PRICES_AS_OF`. To update: read that page, change the rows, change the date.
 
 /// The day the table below was compared with the official price list.
-pub const PRICES_AS_OF: &str = "2026-12-16";
+pub const PRICES_AS_OF: &str = "2026-12-23";
 
 /// One row of the price list, USD per million tokens.
 struct Listed {
@@ -45,6 +45,7 @@ const fn with_fast(mut l: Listed) -> Listed {
 /// Newest version first within a family: the first row of a family prices its
 /// unknown versions, and the first row of all prices an unknown family.
 const PRICES: &[Listed] = &[
+    with_fast(row("opus", (5, 6), 4.0, 20.0, 0.20)),
     with_fast(row("opus", (5, 5), 4.0, 20.0, 0.20)),
     with_fast(row("opus", (5, 0), 5.0, 25.0, 0.50)),
     row("opus", (4, 8), 5.0, 25.0, 0.50),
@@ -53,6 +54,7 @@ const PRICES: &[Listed] = &[
     row("opus", (4, 5), 5.0, 25.0, 0.50),
     row("opus", (4, 1), 15.0, 75.0, 1.50),
     row("opus", (4, 0), 15.0, 75.0, 1.50),
+    row("sonnet", (5, 6), 2.0, 10.0, 0.10),
     row("sonnet", (5, 5), 2.0, 10.0, 0.10),
     row("sonnet", (5, 0), 2.0, 10.0, 0.20),
     row("sonnet", (4, 6), 3.0, 15.0, 0.30),
@@ -178,11 +180,13 @@ mod tests {
             ("claude-mythos-5-2", [8.0, 10.0, 16.0, 0.2, 40.0]),
             ("claude-fable-5-1", [10.0, 12.5, 20.0, 0.25, 50.0]),
             ("claude-fable-5", [10.0, 12.5, 20.0, 1.0, 50.0]),
+            ("claude-opus-5-6", [4.0, 5.0, 8.0, 0.2, 20.0]),
             ("claude-opus-5-5", [4.0, 5.0, 8.0, 0.2, 20.0]),
             ("claude-opus-5", [5.0, 6.25, 10.0, 0.5, 25.0]),
             ("claude-opus-4-8", [5.0, 6.25, 10.0, 0.5, 25.0]),
             ("claude-opus-4-1-20250805", [15.0, 18.75, 30.0, 1.5, 75.0]),
             ("claude-opus-4-20250514", [15.0, 18.75, 30.0, 1.5, 75.0]),
+            ("claude-sonnet-5-6", [2.0, 2.5, 4.0, 0.1, 10.0]),
             ("claude-sonnet-5-5", [2.0, 2.5, 4.0, 0.1, 10.0]),
             ("claude-sonnet-5", [2.0, 2.5, 4.0, 0.2, 10.0]),
             ("claude-sonnet-4-6", [3.0, 3.75, 6.0, 0.3, 15.0]),
@@ -196,10 +200,13 @@ mod tests {
 
     #[test]
     fn fast_mode_and_long_prompts_cost_more_only_where_listed() {
-        assert_eq!(
-            prices("claude-opus-5-5", true, true),
-            [8.0, 10.0, 16.0, 0.4, 40.0]
-        );
+        for model in ["claude-opus-5-6", "claude-opus-5-5"] {
+            assert_eq!(
+                prices(model, true, true),
+                [8.0, 10.0, 16.0, 0.4, 40.0],
+                "{model}"
+            );
+        }
         assert_eq!(
             prices("claude-haiku-5-5", false, true),
             [0.5, 0.625, 1.0, 0.05, 2.5]
@@ -225,12 +232,12 @@ mod tests {
     #[test]
     fn an_unknown_model_uses_the_fallback_and_says_so() {
         for (model, like) in [
-            ("claude-sonnet-9-1", "claude-sonnet-5-5"),
-            ("opus", "claude-opus-5-5"),
+            ("claude-sonnet-9-1", "claude-sonnet-5-6"),
+            ("opus", "claude-opus-5-6"),
             ("claude-3-5-haiku-20241022", "claude-haiku-4-5"),
             ("claude-3-7-sonnet-20250219", "claude-sonnet-4-0"),
-            ("unknown", "claude-opus-5-5"),
-            ("", "claude-opus-5-5"),
+            ("unknown", "claude-opus-5-6"),
+            ("", "claude-opus-5-6"),
         ] {
             assert_eq!(prices(model, false, false), prices(like, false, false));
             assert!(!is_listed(model), "{model}");
