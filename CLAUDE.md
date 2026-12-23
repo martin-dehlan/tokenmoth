@@ -118,7 +118,8 @@ What the skills ask for and this app does not have, so nobody assumes it exists.
 line when it lands; delete the section when empty.
 
 - ESLint config, Prettier and Vitest in `frontend/` (no `lint` script: Next 16 removed `next lint`).
-- PostHog person deletion when an account is deleted (`frontend/app/api/account/route.ts`).
+- PostHog deletion, when an account is deleted, of the events the API sent under its user id before #367
+  (`frontend/app/api/account/route.ts`). Nothing sends that id any more.
 - A component library (`components/ui/`, shadcn).
 - `lib/queries/<domain>.ts` and kebab-case lib files: reads stay in `lib/data.ts` (server
   only, invariant 4), and lib files are camelCase (`lib/groupMutations.ts`).
