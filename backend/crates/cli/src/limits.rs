@@ -284,12 +284,19 @@ fn windows_wrapper(bin: &str, home: &str) -> anyhow::Result<String> {
     }
 }
 
-/// The home `~` may stand for: PowerShell expands it from USERPROFILE, Git Bash from HOME,
-/// which is the system's home. Empty (no `~`) when the two differ.
-fn tilde_home(user: Option<PathBuf>, system: Option<PathBuf>) -> String {
-    let user = user.unwrap_or_default().to_string_lossy().into_owned();
-    let system = system.unwrap_or_default().to_string_lossy().into_owned();
-    if same_path(&user, &system) {
+/// The home `~` may stand for. PowerShell expands it from USERPROFILE, Git Bash from HOME,
+/// else HOMEDRIVE + HOMEPATH, else the system. Empty (no `~`) when one of them differs.
+fn tilde_home(
+    user: Option<PathBuf>,
+    system: Option<PathBuf>,
+    var: impl Fn(&str) -> Option<String>,
+) -> String {
+    let text = |p: Option<PathBuf>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let user = text(user);
+    let get = |k: &str| var(k).filter(|v| !v.is_empty());
+    let git_bash =
+        get("HOME").or_else(|| Some(format!("{}{}", get("HOMEDRIVE")?, get("HOMEPATH")?)));
+    if same_path(&user, &text(system)) && git_bash.is_none_or(|h| same_path(&user, &h)) {
         user
     } else {
         String::new()
@@ -338,7 +345,7 @@ fn install(root: &mut Value, bin: &str, saved: Option<State>) -> anyhow::Result<
         }
     };
     let command = if cfg!(windows) {
-        windows_wrapper(bin, &tilde_home(user_home(), dirs::home_dir()))?
+        windows_wrapper(bin, &tilde_home(user_home(), dirs::home_dir(), |k| std::env::var(k).ok()))?
     } else {
         wrapper(bin, original.as_deref())
     };
@@ -690,11 +697,21 @@ mod tests {
             at(r"C:\Users\Jane Doe2\tokenmoth.exe", r"C:\Users\Jane Doe"),
             None
         );
-        // USERPROFILE moved: the shells disagree on `~`, so it is not used.
-        let home = |user: &str| tilde_home(Some(user.into()), Some(r"C:\Users\Jane Doe".into()));
-        assert_eq!(home("C:/Users/Jane Doe/"), "C:/Users/Jane Doe/");
-        assert_eq!(home(r"D:\Other Home"), "");
-        assert_eq!(at(r"D:\Other Home\tokenmoth.exe", &home(r"D:\Other Home")), None);
+        // One of the variables moved: the shells disagree on `~`, so it is not used.
+        let jane = r"C:\Users\Jane Doe";
+        let home = |user: &str, vars: &[(&str, &str)]| {
+            tilde_home(Some(user.into()), Some(jane.into()), |k| {
+                vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+            })
+        };
+        let drive = |d| [("HOMEDRIVE", d), ("HOMEPATH", r"\Users\Jane Doe")];
+        assert_eq!(home(jane, &[]), jane);
+        assert_eq!(home(jane, &[("HOME", "C:/Users/Jane Doe/")]), jane);
+        assert_eq!(home(jane, &drive("C:")), jane);
+        assert_eq!(home(jane, &drive("H:")), "");
+        assert_eq!(home(jane, &[("HOME", r"H:\")]), "");
+        assert_eq!(home(r"D:\Other Home", &[]), "");
+        assert_eq!(at(r"D:\Other Home\tokenmoth.exe", ""), None);
     }
 
     #[cfg(unix)]
