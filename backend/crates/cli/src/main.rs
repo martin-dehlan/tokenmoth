@@ -2374,7 +2374,7 @@ fn is_plain_id(s: &str) -> bool {
 /// root: the last segment is a username, which never leaves the machine. A folder
 /// called `home` deeper down (`/srv/code/home/app`) is an ordinary parent.
 fn is_home(path: &str) -> bool {
-    if home_dir().is_some_and(|h| norm_path(&h) == norm_path(path)) {
+    if home_dirs().iter().any(|h| same_path(h, path)) {
         return true;
     }
     let segments: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
@@ -2434,11 +2434,21 @@ fn parent_dir(p: &str) -> Option<String> {
     (!dir.is_empty()).then(|| dir.to_string())
 }
 
-/// User's home directory, used to reject sessions launched from `~` as a "repo".
-fn home_dir() -> Option<String> {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()
+/// Every home directory of the user, to reject sessions launched from `~` as a "repo".
+/// HOME and USERPROFILE can differ on Windows, and each one's name is a username.
+fn home_dirs() -> Vec<String> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .chain(dirs::home_dir().map(|h| h.to_string_lossy().into_owned()))
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// Windows paths ignore case.
+fn same_path(a: &str, b: &str) -> bool {
+    let (a, b) = (norm_path(a), norm_path(b));
+    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(&b))
 }
 
 /// Normalize a path for equality checks: unify separators, drop a trailing one.

@@ -98,8 +98,10 @@ impl Home {
         shell.env("MSYSTEM", "MINGW64"); // Git Bash sets it; no effect elsewhere
         self.status_line_in(shell, week)
     }
-    fn status_line_in(&self, mut shell: Command, week: f64) -> String {
-        let cwd = self.0.join("client/app");
+    fn status_line_in(&self, shell: Command, week: f64) -> String {
+        self.status_line_at(shell, self.0.join("client/app"), week)
+    }
+    fn status_line_at(&self, mut shell: Command, cwd: PathBuf, week: f64) -> String {
         let input = json!({ "session_id": "s1", "cwd": cwd, "workspace": { "current_dir": cwd },
             "rate_limits": { "seven_day": { "used_percentage": week, "resets_at": 1_900_000_000 } } });
         let settings = self.settings();
@@ -110,7 +112,7 @@ impl Home {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap();
+            .expect("the shell on the PATH (Windows: run the tests from Git Bash)");
         child
             .stdin
             .take()
@@ -165,6 +167,26 @@ fn on_a_reading_and_off() {
     assert_eq!(next(&rx), "DELETE /v1/limits ");
     assert_eq!(home.settings(), mine());
     assert!(!home.state().exists());
+}
+
+/// PRIVACY: a home folder's name is a username, whichever variable names the folder.
+#[test]
+fn a_session_in_either_home_folder_has_no_repo_name() {
+    let (url, rx) = api(|| {});
+    let home = Home::new("homes", &mine());
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    let other = home.0.join("Jane Doe");
+    std::fs::create_dir_all(&other).unwrap();
+    // The CLI's own home is HOME on Unix and USERPROFILE on Windows; the other one varies.
+    let var = if cfg!(windows) { "HOME" } else { "USERPROFILE" };
+    for (cwd, week) in [(home.0.clone(), 1.0), (other.clone(), 2.0)] {
+        let mut shell = home.command("sh", &["-c"]);
+        shell.env("MSYSTEM", "MINGW64").env(var, &other);
+        assert_eq!(home.status_line_at(shell, cwd, week), "it's mine\n");
+        let sent = next(&rx);
+        assert!(sent.contains("\"repo\":\"unknown\""), "{sent}");
+    }
 }
 
 /// Without Git Bash, Claude Code on Windows runs the status line in PowerShell.

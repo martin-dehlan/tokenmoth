@@ -8,7 +8,7 @@
 
 use crate::{
     atomic_write, check, credentials_path, hook_session_id, load_settings, name_only, need_key,
-    pick_key, resolve_key, resolve_repo, settings_path, shell_quote, user_home,
+    pick_key, resolve_key, resolve_repo, same_path, settings_path, shell_quote, user_home,
     write_credentials_file, write_settings, DEFAULT_API,
 };
 use serde::{Deserialize, Serialize};
@@ -284,6 +284,18 @@ fn windows_wrapper(bin: &str, home: &str) -> anyhow::Result<String> {
     }
 }
 
+/// The home `~` may stand for: PowerShell expands it from USERPROFILE, Git Bash from HOME,
+/// which is the system's home. Empty (no `~`) when the two differ.
+fn tilde_home(user: Option<PathBuf>, system: Option<PathBuf>) -> String {
+    let user = user.unwrap_or_default().to_string_lossy().into_owned();
+    let system = system.unwrap_or_default().to_string_lossy().into_owned();
+    if same_path(&user, &system) {
+        user
+    } else {
+        String::new()
+    }
+}
+
 fn is_ours(command: &str) -> bool {
     let run = command
         .split(FALLBACK)
@@ -326,7 +338,7 @@ fn install(root: &mut Value, bin: &str, saved: Option<State>) -> anyhow::Result<
         }
     };
     let command = if cfg!(windows) {
-        windows_wrapper(bin, &user_home().unwrap_or_default().to_string_lossy())?
+        windows_wrapper(bin, &tilde_home(user_home(), dirs::home_dir()))?
     } else {
         wrapper(bin, original.as_deref())
     };
@@ -678,6 +690,11 @@ mod tests {
             at(r"C:\Users\Jane Doe2\tokenmoth.exe", r"C:\Users\Jane Doe"),
             None
         );
+        // USERPROFILE moved: the shells disagree on `~`, so it is not used.
+        let home = |user: &str| tilde_home(Some(user.into()), Some(r"C:\Users\Jane Doe".into()));
+        assert_eq!(home("C:/Users/Jane Doe/"), "C:/Users/Jane Doe/");
+        assert_eq!(home(r"D:\Other Home"), "");
+        assert_eq!(at(r"D:\Other Home\tokenmoth.exe", &home(r"D:\Other Home")), None);
     }
 
     #[cfg(unix)]
