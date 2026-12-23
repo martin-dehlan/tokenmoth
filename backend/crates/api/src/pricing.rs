@@ -211,10 +211,13 @@ mod tests {
             prices("claude-haiku-5-5", false, true),
             [0.5, 0.625, 1.0, 0.05, 2.5]
         );
-        assert_eq!(
-            prices("claude-sonnet-5-5", true, true),
-            prices("claude-sonnet-5-5", false, false)
-        );
+        for model in ["claude-sonnet-5-6", "claude-sonnet-5-5"] {
+            assert_eq!(
+                prices(model, true, true),
+                prices(model, false, false),
+                "{model}"
+            );
+        }
     }
 
     #[test]
@@ -239,6 +242,8 @@ mod tests {
             ("unknown", "claude-opus-5-6"),
             ("", "claude-opus-5-6"),
         ] {
+            // The row, not only its prices: two versions can cost the same.
+            assert_eq!(find(model).0.version, find(like).0.version, "{model}");
             assert_eq!(prices(model, false, false), prices(like, false, false));
             assert!(!is_listed(model), "{model}");
         }
