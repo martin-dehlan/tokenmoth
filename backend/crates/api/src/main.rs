@@ -1,3 +1,4 @@
+mod export;
 mod limits;
 mod pricing;
 mod usage;
@@ -481,7 +482,7 @@ fn router(state: AppState) -> Router {
         .route("/v1/session/{id}", get(get_session))
         .route("/v1/models", get(list_models))
         .route("/v1/trends", get(trends))
-        .route("/v1/export", get(export))
+        .route("/v1/export", get(export::export))
         .route("/v1/keys", get(list_keys).post(create_key))
         .route("/v1/keys/{id}/revoke", post(revoke_key))
         .route("/v1/me", get(me).delete(delete_me))
@@ -2077,7 +2078,7 @@ impl From<SessionRow> for SessionOut {
             turn_count: r.turn_count,
             ended_at: r.ended_at,
             subagent_tokens: r.subagent_tokens,
-            old_estimate: r.counting_version < usage::CORRECT_COUNTING && r.source != "desktop_mcp",
+            old_estimate: usage::is_old_estimate(r.counting_version, &r.source),
             source: r.source,
         }
     }
@@ -2198,99 +2199,6 @@ async fn get_session(
         turn_usage: r.turn_usage.0,
         subagent_usage: usage::subagent_usage(&r.usage_buckets),
     }))
-}
-
-// ---- GET /v1/export : CSV/JSON of the user's sessions (#29) -----------------
-
-#[derive(Deserialize)]
-struct ExportQuery {
-    since: Option<String>,
-    format: Option<String>,
-}
-
-#[derive(sqlx::FromRow, Serialize)]
-struct ExportRow {
-    session_id: String,
-    repo: String,
-    model: String,
-    input_tokens: i64,
-    output_tokens: i64,
-    cache_read_input_tokens: i64,
-    cache_creation_input_tokens: i64,
-    ended_at: DateTime<Utc>,
-}
-
-/// Make one text value safe for a CSV cell: RFC-4180 quoting (wrap when the
-/// value contains comma/quote/CR/LF, double inner quotes) plus a leading `'`
-/// for values starting with `=`, `+`, `-` or `@` so spreadsheet apps never
-/// interpret user-controlled data as a formula (CSV injection).
-fn csv_field(s: &str) -> String {
-    let mut v = String::with_capacity(s.len() + 2);
-    if matches!(s.chars().next(), Some('=' | '+' | '-' | '@')) {
-        v.push('\'');
-    }
-    v.push_str(s);
-    if v.contains(',') || v.contains('"') || v.contains('\n') || v.contains('\r') {
-        format!("\"{}\"", v.replace('"', "\"\""))
-    } else {
-        v
-    }
-}
-
-async fn export(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<ExportQuery>,
-) -> Result<axum::response::Response, (StatusCode, String)> {
-    use axum::response::IntoResponse;
-    let (user_id, _) = auth_supabase_user(&st, &headers).await?;
-    let since = q.since.unwrap_or_else(|| "30d".to_string());
-    let cutoff =
-        parse_since(&since).ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
-
-    let rows: Vec<ExportRow> = sqlx::query_as(
-        r#"
-        select session_id, repo, coalesce(model, '') as model,
-               input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, ended_at
-        from token_logs
-        where user_id = $1 and ($2::timestamptz is null or ended_at >= $2)
-        order by ended_at desc
-        "#,
-    )
-    .bind(user_id)
-    .bind(cutoff)
-    .fetch_all(&st.db)
-    .await
-    .map_err(internal)?;
-
-    if q.format.as_deref() == Some("json") {
-        return Ok(Json(rows).into_response());
-    }
-
-    let mut csv = String::from(
-        "session_id,repo,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,ended_at\n",
-    );
-    for r in &rows {
-        csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{}\n",
-            csv_field(&r.session_id),
-            csv_field(&r.repo),
-            csv_field(&r.model),
-            r.input_tokens,
-            r.output_tokens,
-            r.cache_read_input_tokens,
-            r.cache_creation_input_tokens,
-            r.ended_at.to_rfc3339()
-        ));
-    }
-    Ok(axum::response::Response::builder()
-        .header("content-type", "text/csv; charset=utf-8")
-        .header(
-            "content-disposition",
-            "attachment; filename=\"tokenmoth-export.csv\"",
-        )
-        .body(axum::body::Body::from(csv))
-        .unwrap())
 }
 
 // ---- Supabase OAuth auth (#21): validate a Supabase JWT → local user --------
@@ -3009,25 +2917,6 @@ mod tests {
         // Stable + distinct per input.
         assert_eq!(hash_key("a"), hash_key("a"));
         assert_ne!(hash_key("a"), hash_key("b"));
-    }
-
-    #[test]
-    fn csv_field_quotes_and_neutralizes_formulas() {
-        // Plain values pass through.
-        assert_eq!(csv_field("my-repo"), "my-repo"); // leading '-' only triggers at start
-        assert_eq!(csv_field("plain"), "plain");
-        // RFC-4180: comma/quote/newline force quoting; inner quotes doubled.
-        assert_eq!(csv_field("a,b"), "\"a,b\"");
-        assert_eq!(csv_field("he said \"hi\""), "\"he said \"\"hi\"\"\"");
-        assert_eq!(csv_field("line1\nline2"), "\"line1\nline2\"");
-        // Formula injection: leading = + - @ gets a neutralizing apostrophe.
-        assert_eq!(csv_field("=cmd()"), "'=cmd()");
-        assert_eq!(csv_field("+1"), "'+1");
-        assert_eq!(csv_field("-2"), "'-2");
-        assert_eq!(csv_field("@x"), "'@x");
-        // Both at once: prefix then quote.
-        assert_eq!(csv_field("=1,2"), "\"'=1,2\"");
-        assert_eq!(csv_field(""), "");
     }
 
     // ---- decode_supabase_jwt: both schemes, each with the same cases ---------
