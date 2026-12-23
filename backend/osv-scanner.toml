@@ -1,0 +1,13 @@
+# Advisories osv-scanner skips for backend/Cargo.lock, each with its reason.
+# Every entry expires: the weekly scan then turns red again and the reason gets
+# another look (#369).
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-03-31
+reason = "chrono is unmaintained; no vulnerability is known for the locked version. Replacing it means moving every timestamp in the API to jiff (through jiff-sqlx) or time."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+effectiveUntil = 2027-03-31
+reason = "chrono-tz is unmaintained; no vulnerability is known. Only safe_tz() uses it, to check a time zone name; it can be replaced without touching chrono."
