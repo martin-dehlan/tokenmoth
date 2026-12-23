@@ -8,8 +8,8 @@
 
 use crate::{
     atomic_write, check, credentials_path, hook_session_id, load_settings, name_only, need_key,
-    pick_key, resolve_key, resolve_repo, settings_path, shell_quote, write_credentials_file,
-    write_settings, DEFAULT_API,
+    pick_key, resolve_key, resolve_repo, same_path, settings_path, shell_quote, user_home,
+    write_credentials_file, write_settings, DEFAULT_API,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -51,7 +51,7 @@ struct State {
 }
 
 fn data_dir() -> anyhow::Result<PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
+    let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
     Ok(home.join(".tokenmoth"))
 }
 
@@ -284,6 +284,25 @@ fn windows_wrapper(bin: &str, home: &str) -> anyhow::Result<String> {
     }
 }
 
+/// The home `~` may stand for. PowerShell expands it from USERPROFILE, Git Bash from HOME,
+/// else HOMEDRIVE + HOMEPATH, else the system. Empty (no `~`) when one of them differs.
+fn tilde_home(
+    user: Option<PathBuf>,
+    system: Option<PathBuf>,
+    var: impl Fn(&str) -> Option<String>,
+) -> String {
+    let text = |p: Option<PathBuf>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let user = text(user);
+    let get = |k: &str| var(k).filter(|v| !v.is_empty());
+    let git_bash =
+        get("HOME").or_else(|| Some(format!("{}{}", get("HOMEDRIVE")?, get("HOMEPATH")?)));
+    if same_path(&user, &text(system)) && git_bash.is_none_or(|h| same_path(&user, &h)) {
+        user
+    } else {
+        String::new()
+    }
+}
+
 fn is_ours(command: &str) -> bool {
     let run = command
         .split(FALLBACK)
@@ -326,7 +345,7 @@ fn install(root: &mut Value, bin: &str, saved: Option<State>) -> anyhow::Result<
         }
     };
     let command = if cfg!(windows) {
-        windows_wrapper(bin, &dirs::home_dir().unwrap_or_default().to_string_lossy())?
+        windows_wrapper(bin, &tilde_home(user_home(), dirs::home_dir(), |k| std::env::var(k).ok()))?
     } else {
         wrapper(bin, original.as_deref())
     };
@@ -372,6 +391,9 @@ pub fn cmd_statusline(send: bool) -> anyhow::Result<()> {
     let _ = std::io::stdin().read_to_end(&mut input);
     let status: Value = serde_json::from_slice(&input).unwrap_or(Value::Null);
     if send {
+        if cfg!(windows) && std::env::var_os(RELAYED).is_none() {
+            return spawn_sender(&input, true).map(drop);
+        }
         return send_reading(&state.api_url, &status);
     }
 
@@ -510,8 +532,9 @@ fn is_new(sent: &mut Vec<(String, Value)>, body: &Value) -> bool {
 }
 
 /// Claude Code cancels a status line command when the next update comes, so the
-/// request runs in a process of its own. Noted before it is sent: with the API down,
-/// each reading is tried once, and the next one carries the newer percentage anyway.
+/// request runs in a process of its own. Noted once that one has its input and not when
+/// it succeeded: with the API down, each reading is tried once, and the next one carries
+/// the newer percentage anyway.
 fn send_in_background(status: &Value, input: &[u8]) -> anyhow::Result<()> {
     let Some(body) = reading_body(status, "") else {
         return Ok(());
@@ -521,20 +544,35 @@ fn send_in_background(status: &Value, input: &[u8]) -> anyhow::Result<()> {
     if !is_new(&mut sent, &body) {
         return Ok(());
     }
-    atomic_write(&path, &serde_json::to_string(&sent)?, Some(0o600))?;
+    let mut child = spawn_sender(input, false)?;
+    if cfg!(windows) {
+        child.wait()?; // the relay, gone as soon as it started the sender
+    }
+    atomic_write(&path, &serde_json::to_string(&sent)?, Some(0o600))
+}
 
+/// Set for the process that sends, on Windows.
+const RELAYED: &str = "TOKENMOTH_RELAYED";
+
+/// Starts `statusline --send` where the cancel cannot reach it. Unix: a process group of
+/// its own. Windows ends every process below the status line, found through their parents,
+/// so the first `--send` only starts a second one and exits: that one has no parent left.
+fn spawn_sender(input: &[u8], relayed: bool) -> anyhow::Result<std::process::Child> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["statusline", "--send"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if relayed {
+        cmd.env(RELAYED, "1");
+    }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input);
     }
-    Ok(()) // not waited for, on purpose
+    Ok(child)
 }
 
 #[cfg(test)]
@@ -542,7 +580,12 @@ mod tests {
     use super::*;
     use crate::tests::{assert_no_path, PATHS};
 
-    const BIN: &str = "/opt/my tools/tokenmoth";
+    // Windows refuses a path with a space (see `windows_wrapper`).
+    const BIN: &str = if cfg!(windows) {
+        "C:/tools/tokenmoth.exe"
+    } else {
+        "/opt/my tools/tokenmoth"
+    };
 
     /// Made-up numbers, in the shape of the documented status line input.
     fn status(session: &str, five: f64, week: f64) -> Value {
@@ -673,6 +716,21 @@ mod tests {
             at(r"C:\Users\Jane Doe2\tokenmoth.exe", r"C:\Users\Jane Doe"),
             None
         );
+        // One of the variables moved: the shells disagree on `~`, so it is not used.
+        let jane = r"C:\Users\Jane Doe";
+        let home = |user: &str, vars: &[(&str, &str)]| {
+            tilde_home(Some(user.into()), Some(jane.into()), |k| {
+                vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+            })
+        };
+        let drive = |d| [("HOMEDRIVE", d), ("HOMEPATH", r"\Users\Jane Doe")];
+        assert_eq!(home(jane, &[]), jane);
+        assert_eq!(home(jane, &[("HOME", "C:/Users/Jane Doe/")]), jane);
+        assert_eq!(home(jane, &drive("C:")), jane);
+        assert_eq!(home(jane, &drive("H:")), "");
+        assert_eq!(home(jane, &[("HOME", r"H:\")]), "");
+        assert_eq!(home(r"D:\Other Home", &[]), "");
+        assert_eq!(at(r"D:\Other Home\tokenmoth.exe", ""), None);
     }
 
     #[cfg(unix)]
