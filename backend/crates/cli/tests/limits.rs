@@ -1,6 +1,6 @@
 //! `tokenmoth limits` as a user runs it: the real binary, a temporary home folder and a
-//! local stand-in for the API. All numbers are made up.
-#![cfg(unix)]
+//! local stand-in for the API. All numbers are made up. On Windows the status line runs
+//! in Git Bash, as in Claude Code, so `sh` has to be on the PATH.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -75,6 +75,7 @@ impl Home {
         let mut c = Command::new(program);
         c.args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env_remove("TOKENMOTH_API_KEY")
             .current_dir(&self.0);
         c
@@ -93,13 +94,18 @@ impl Home {
     }
     /// What Claude Code does on an update: runs the configured command with the input.
     fn status_line(&self, week: f64) -> String {
+        let mut shell = self.command("sh", &["-c"]);
+        shell.env("MSYSTEM", "MINGW64"); // Git Bash sets it; no effect elsewhere
+        self.status_line_in(shell, week)
+    }
+    fn status_line_in(&self, mut shell: Command, week: f64) -> String {
         let cwd = self.0.join("client/app");
         let input = json!({ "session_id": "s1", "cwd": cwd, "workspace": { "current_dir": cwd },
             "rate_limits": { "seven_day": { "used_percentage": week, "resets_at": 1_900_000_000 } } });
         let settings = self.settings();
         let command = settings["statusLine"]["command"].as_str().unwrap();
-        let mut child = self
-            .command("sh", &["-c", command])
+        let mut child = shell
+            .arg(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -161,6 +167,25 @@ fn on_a_reading_and_off() {
     assert!(!home.state().exists());
 }
 
+/// Without Git Bash, Claude Code on Windows runs the status line in PowerShell.
+#[cfg(windows)]
+#[test]
+fn a_reading_in_powershell() {
+    let (url, rx) = api(|| {});
+    let mine = json!({ "statusLine": { "type": "command",
+        "command": "$in = [Console]::In.ReadToEnd() | ConvertFrom-Json; Write-Output \"it's $($in.session_id)\"" } });
+    let home = Home::new("powershell", &mine);
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    let mut shell = home.command("powershell", &["-NoProfile", "-Command"]);
+    shell.env_remove("MSYSTEM");
+    assert_eq!(home.status_line_in(shell, 7.0).trim_end(), "it's s1");
+    assert!(next(&rx).contains("\"used_percentage\":7.0"));
+    home.ok(&["limits", "off"]);
+    assert_eq!(next(&rx), "DELETE /v1/limits ");
+    assert_eq!(home.settings(), mine);
+}
+
 #[test]
 fn a_change_made_during_the_request_survives() {
     let settings = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
@@ -202,6 +227,8 @@ fn an_unreachable_api_changes_nothing_on_and_still_turns_off() {
     assert_eq!(next(&rx), "DELETE /v1/limits ");
 }
 
+// Not on Windows: there the command has no fallback (see `windows_wrapper`).
+#[cfg(unix)]
 #[test]
 fn the_users_status_line_outlives_our_files() {
     let (url, rx) = api(|| {});

@@ -225,11 +225,20 @@ fn main() {
     }
 }
 
+/// The home folder that holds `.claude` and `.tokenmoth`. On Windows Claude Code follows
+/// %USERPROFILE%, which `dirs` ignores, so it comes first there.
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|h| cfg!(windows) && !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+}
+
 fn settings_path(local: bool) -> anyhow::Result<PathBuf> {
     if local {
         Ok(PathBuf::from(".claude/settings.json"))
     } else {
-        let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
+        let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
         Ok(home.join(".claude/settings.json"))
     }
 }
@@ -306,7 +315,7 @@ fn shell_quote(s: &str) -> String {
 
 /// ~/.tokenmoth/credentials — holds the raw API key (first line), mode 0600.
 fn credentials_path() -> Option<PathBuf> {
-    Some(dirs::home_dir()?.join(".tokenmoth").join("credentials"))
+    Some(user_home()?.join(".tokenmoth").join("credentials"))
 }
 
 /// Write the key to a credentials file, atomically and owner-readable only
@@ -527,7 +536,7 @@ fn npm_cache_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         dirs::data_local_dir().map(|d| d.join("npm-cache"))
     } else {
-        dirs::home_dir().map(|h| h.join(".npm"))
+        user_home().map(|h| h.join(".npm"))
     }
 }
 
@@ -842,7 +851,7 @@ fn cmd_report(key: Option<&str>, api_url: &str, detach: bool) -> anyhow::Result<
 /// session would send, without sending it. The verifiable trust story for
 /// skeptics — no key, no stdin, no network call on this path.
 fn cmd_report_dry_run() -> anyhow::Result<()> {
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
+    let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
     let base = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"))
@@ -1174,7 +1183,7 @@ fn cmd_backfill(
             "no API key — run `tokenmoth setup` first, set TOKENMOTH_API_KEY, or pass --key"
         ),
     };
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
+    let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
     let base = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"))
@@ -1355,7 +1364,7 @@ fn cutoff_key(api_url: &str) -> String {
 /// so re-runs only send newer sessions. Keyed by api_url to keep dev/prod and
 /// multiple accounts from clobbering each other's progress.
 fn cutoff_state_path() -> Option<PathBuf> {
-    Some(dirs::home_dir()?.join(".tokenmoth").join("backfill-state.json"))
+    Some(user_home()?.join(".tokenmoth").join("backfill-state.json"))
 }
 
 fn read_cutoff(api_url: &str) -> Option<String> {
@@ -2208,7 +2217,7 @@ impl PluginResolver {
     /// an empty resolver (→ today's labels) if the dir is absent or unreadable.
     fn load() -> Self {
         let mut r = Self::default();
-        let Some(home) = dirs::home_dir() else { return r };
+        let Some(home) = user_home() else { return r };
         let base = std::env::var_os("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".claude"))
@@ -2562,13 +2571,14 @@ mod tests {
         assert_eq!(removal_hint(Path::new("/home/u/.cargo/bin/tokenmoth")), "cargo uninstall tokenmoth-cli");
         assert_eq!(
             removal_hint(Path::new("/home/u/.npm/_npx/0a1b2c/node_modules/tokenmoth/bin/cli.js")),
-            "rm -rf /home/u/.npm/_npx/0a1b2c"
+            remove_command(Path::new("/home/u/.npm/_npx/0a1b2c"), true, cfg!(windows))
         );
         assert_eq!(
             removal_hint(Path::new("/usr/local/lib/node_modules/tokenmoth/bin/cli.js")),
             "npm uninstall -g tokenmoth"
         );
-        assert_eq!(removal_hint(Path::new("/home/u/.local/bin/tokenmoth")), "rm /home/u/.local/bin/tokenmoth");
+        let bin = Path::new("/home/u/.local/bin/tokenmoth");
+        assert_eq!(removal_hint(bin), remove_command(bin, false, cfg!(windows)));
     }
 
     #[cfg(unix)]
