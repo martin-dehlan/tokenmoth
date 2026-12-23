@@ -56,6 +56,143 @@ so redeploy after changing them.
 
 ## Deploy
 
+### Full release (API, function, dashboard, CLI)
+
+When one release changes more than one piece, this is the order. Each step is safe with the
+pieces before it already new and the ones after it still old. The numbers `ops_read.sh`
+prints, and any row count, never go into an issue, PR or commit (public repo).
+
+The order was rehearsed on a local stack with made-up data for the release after CLI 0.1.9
+(migrations 0018 to 0021, #366). Render, Vercel, GHCR and npm were not part of that. What
+applies to that release only is marked **0.1.9 →**.
+
+Run everything in one shell at the root of the main checkout, with both env files loaded:
+
+```sh
+set -a; . ./.env; . ./.env.tools; set +a
+printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u martin-dehlan --password-stdin
+unset GITHUB_TOKEN
+export PATH="$(brew --prefix libpq)/bin:$PATH"
+API_IMAGE=ghcr.io/martin-dehlan/tokenmoth-api
+```
+
+`GITHUB_TOKEN` is for GHCR only. While it is set, `gh` and `git push` use it instead of your own
+login and may be refused; `scripts/deploy-api.sh` loads it again by itself.
+
+**Before**
+
+1. Merge what belongs to the release, and last the version bump (*CLI release*, step 1).
+   **0.1.9 →** #367 is part of it. Then `git switch main && git pull --ff-only`: the deploy scripts
+   build the checkout they live in. Check: `git status -sb` shows `main` level with
+   `origin/main` and nothing modified.
+2. Env on Render: `SUPABASE_URL` and `SUPABASE_SECRET_KEY` are set, or the new version does not
+   start (*Notes*). **0.1.9 →** if `POSTHOG_KEY` is set, remove it: the running version sends an
+   event per new session as long as it is there, whatever the visitor chose in the cookie banner.
+3. Release workflow: `gh workflow list` shows `release` as active, `gh variable list` shows
+   `PUBLISH_NPM` as `true`, and the npm token behind `NPM_TOKEN` has not expired (npmjs.com →
+   Access Tokens).
+4. Public copy that changed: in another shell (no secrets in a build), run
+   `(set -a; . ./.env.ci.example; set +a; npm run build)` in `frontend/`, then `check_copy.py`
+   (English) and `check_prices.py` on the built pages (CLAUDE.md, *Commands*). Expected: 5/5,
+   and `ok` for the prices. **0.1.9 →** `data.html`, `en/datenschutz.html` and
+   `de/datenschutz.html` in `frontend/.next/server/app/`.
+5. Keep what is live now, for the way back. Do it once per release, before the first deploy: a
+   second run would keep the new image. From the list, note the URL of the live deployment.
+   ```sh
+   docker buildx imagetools create -t "$API_IMAGE:previous" "$API_IMAGE:latest"
+   vercel ls --environment production
+   ```
+6. Dump, into a folder outside the repo (`D=<folder>`):
+   ```sh
+   psql "$DATABASE_URL" -Atc 'show server_version'
+   scripts/db-dump.sh "$D/full.sql"
+   pg_dump "$DATABASE_URL" --data-only --no-owner --no-privileges \
+     -t public.users -t public.api_keys -t public.token_logs -t public.repo_aliases -f "$D/rows.sql"
+   grep -c '^COPY public' "$D/rows.sql"
+   ```
+   The last line prints 4. `rows.sql` is the way back for the data; `full.sql` only restores into a
+   new project. On a server older than 17, delete the line `SET transaction_timeout = 0;` from
+   `rows.sql`, or the restore stops there. Both files hold user data: delete them once the
+   release is confirmed.
+7. **0.1.9 →** Count the rows: `select count(*) from token_logs`. Migration 0020 locks the table
+   for about 1 ms per row, and a report that waits over 5 seconds is lost until that session
+   reports again or is backfilled. Above about 5,000 rows, pick a quiet time.
+
+**Release**
+
+1. **API:** `scripts/deploy-api.sh`. The migrations run on start.
+   - Check: Render shows the deploy as **Live** and the old instance is gone, then
+     `curl https://api.tokenmoth.com/health` answers `ok`. **0.1.9 →** `/v1/limits` answers 401, no
+     longer 404.
+   - Way back: *API* below.
+2. **0.1.9 → Paths again:** while both instances ran, the old one could still store a full path. Once
+   it is gone, run 0020 again. `-1` is required.
+   ```sh
+   psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f backend/migrations/0020_reduce_stored_paths.sql
+   ```
+   - Check: run it once more; every `UPDATE` and `DELETE` line now says 0.
+   - Way back: none. Only the dump has the old values.
+3. **Function:** the `supabase functions deploy` line in *Ops read*, step 2.
+   - Check: `bash scripts/ops_read.sh usage_summary` prints one row.
+   - Way back: nothing depends on it but `ops_read.sh`; fix it and deploy again.
+4. **Dashboard:** `scripts/deploy-web.sh`. It goes before the CLI, so `/data` and the privacy policy
+   name each field before a CLI sends it.
+   - Check: signed in, the home page shows data; `https://tokenmoth.com/data` lists the new fields.
+   - Way back: `vercel rollback <the URL from Before, step 5>`. On the
+     Hobby plan that works only for the deployment right before the live one. After it, the next deploy
+     does not go live by itself: `vercel promote <its URL>`.
+5. **CLI:** right after step 4, tag and run `release.yml` (*CLI release*, step 2). Until it is out,
+   `@latest` is the old version and commands the dashboard shows for the new one do nothing new.
+   - Check: `npm view tokenmoth version` and `npx -y tokenmoth@latest --version` print the new
+     version.
+   - Way back: *CLI* below.
+6. **Each machine, in a new shell:** `npx -y tokenmoth@latest setup`. **0.1.9 →** then
+   `npx -y tokenmoth@latest backfill`, which replaces the old estimates.
+   - Check: it ends with `failed 0` and prints no note about an older API version. The dashboard
+     notice on old estimates then counts only sessions whose transcript is gone.
+   - Way back: not needed. A machine still on the old CLI keeps working and can't overwrite
+     corrected sessions.
+
+**Way back**
+
+- **API: fix forward if you can.** After the migrations ran, the previous image does not start
+  (`migration 18 was previously applied but is missing in the resolved migrations`). That also
+  hits the *old instance*: if the new one fails after migrating, the old one serves only until
+  it restarts or Render puts it to sleep. To go back anyway, if the previous version works on the
+  new schema (rehearsed for 0018 to 0021), take the new migrations off the list, then put the
+  previous image back. 17 is the last migration the previous image knows:
+  ```sh
+  psql "$DATABASE_URL" -c 'delete from _sqlx_migrations where version > 17'
+  docker buildx imagetools create -t "$API_IMAGE:latest" "$API_IMAGE:previous"
+  ```
+  Then in Render: the API service → **Manual Deploy** → **Deploy latest reference**. The next
+  regular deploy applies the same migrations again. **0.1.9 →** while the old API runs, it stores
+  full paths again and overwrites corrected sessions with whatever a CLI reports, and those stay
+  marked as corrected. So after the next deploy, repeat step 2 and run `backfill --full` with the
+  new CLI on each machine.
+- **Data:** `scripts/db-restore.sh` can't restore a full dump over the live project (`must be
+  owner of event trigger …`); it is for a new one. To put the rows back:
+  ```sh
+  psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 \
+    -c 'truncate public.users, public.api_keys, public.token_logs, public.repo_aliases cascade' \
+    -f "$D/rows.sql"
+  ```
+  **This deletes everything that arrived since the dump**, and `cascade` empties
+  `limit_readings`. Accounts deleted since the dump come back with their data, although these
+  people asked for deletion. Delete them again; the other tables follow. Run it as
+  `select count(*) from …` first:
+  ```sql
+  delete from public.users u where u.supabase_user_id is not null
+    and not exists (select 1 from auth.users a where a.id = u.supabase_user_id);
+  ```
+  If step 6 already ran, its corrections are gone too: run `backfill --full` on each machine (a
+  plain `backfill` skips what it sent before). **0.1.9 →** the dump has the full paths, so
+  repeat step 2. It also predates `limits_on`, so limits are off for everyone until they run
+  `tokenmoth limits on` again.
+- **CLI:** `npm dist-tag add tokenmoth@<previous> latest` (needs an npm login with write access),
+  and mark the previous GitHub Release as latest. The previous CLI works with the new API. Never
+  unpublish. **0.1.9 →** it has no `limits` command: run `tokenmoth limits off` before going back.
+
 ### API
 
 ```sh
@@ -129,8 +266,8 @@ seen as `true` proves nothing (wrong hash or project).
 
 ### CLI release
 
-1. Bump `backend/crates/cli/Cargo.toml` and `npm/package.json` to the new version,
-   then merge to `main`.
+1. Bump `backend/crates/cli/Cargo.toml` (and with it `backend/Cargo.lock`) and
+   `npm/package.json` to the new version, then merge to `main`.
 2. Tag and dispatch:
    ```sh
    git tag cli-vX.Y.Z && git push origin cli-vX.Y.Z
