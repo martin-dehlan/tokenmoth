@@ -9,10 +9,24 @@ type Box = { x: number; y: number; width: number; height: number };
 const overlap = (a: Box, b: Box) =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
-async function boxOf(page: Page, text: RegExp) {
+// The drawn glyphs, not the element's box: a box is as tall as the font's line,
+// which differs per system font, so two boxes can overlap while the texts stay
+// apart (Segoe UI on Windows, #380).
+async function inkOf(page: Page, text: RegExp): Promise<Box> {
   const el = page.locator("svg text").filter({ hasText: text }).first();
   await expect(el).toBeVisible();
-  return (await el.boundingBox())!;
+  return el.evaluate((node) => {
+    const t = node as SVGTextElement;
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.font = getComputedStyle(t).font;
+    const m = ctx.measureText(t.textContent ?? "");
+    const box = t.getBoundingClientRect();
+    const scale = t.getScreenCTM()!;
+    const baseline = scale.f + scale.d * t.y.baseVal.getItem(0).value;
+    const top = baseline - scale.d * m.actualBoundingBoxAscent;
+    const bottom = baseline + scale.d * m.actualBoundingBoxDescent;
+    return { x: box.x, y: top, width: box.width, height: bottom - top };
+  });
 }
 
 test.describe("account A", () => {
@@ -28,9 +42,11 @@ test.describe("account A", () => {
     // where the label sits right of the last point and never collides).
     await expect(page.locator("svg text").filter({ hasText: /^TOKENS \/ DAY$/ })).toHaveAttribute("text-anchor", "end");
     // A's seed lands on today, so the peak is the last bucket: the case from the issue.
-    const peak = await boxOf(page, /^peak /);
-    const label = await boxOf(page, /^TOKENS \/ DAY$/);
-    expect(overlap(peak, label), `peak ${JSON.stringify(peak)} vs label ${JSON.stringify(label)}`).toBe(false);
+    const peak = await inkOf(page, /^peak /);
+    const label = await inkOf(page, /^TOKENS \/ DAY$/);
+    // At least 2px of clear space, so near-touching texts fail too.
+    const padded = { ...label, y: label.y - 2, height: label.height + 4 };
+    expect(overlap(peak, padded), `peak ${JSON.stringify(peak)} vs label ${JSON.stringify(label)}`).toBe(false);
     await shot(page, "phone-chart.png");
   });
 
