@@ -1,0 +1,3 @@
+PASS  X2 · data export: JSON and the three CSV files
+    X2-settings.jpg
+RUN   passed

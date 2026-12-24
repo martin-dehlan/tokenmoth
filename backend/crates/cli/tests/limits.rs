@@ -1,6 +1,6 @@
 //! `tokenmoth limits` as a user runs it: the real binary, a temporary home folder and a
-//! local stand-in for the API. All numbers are made up.
-#![cfg(unix)]
+//! local stand-in for the API. All numbers are made up. On Windows the status line runs
+//! in Git Bash, as in Claude Code, so `sh` has to be on the PATH.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -75,6 +75,7 @@ impl Home {
         let mut c = Command::new(program);
         c.args(args)
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env_remove("TOKENMOTH_API_KEY")
             .current_dir(&self.0);
         c
@@ -93,18 +94,25 @@ impl Home {
     }
     /// What Claude Code does on an update: runs the configured command with the input.
     fn status_line(&self, week: f64) -> String {
-        let cwd = self.0.join("client/app");
+        let mut shell = self.command("sh", &["-c"]);
+        shell.env("MSYSTEM", "MINGW64"); // Git Bash sets it; no effect elsewhere
+        self.status_line_in(shell, week)
+    }
+    fn status_line_in(&self, shell: Command, week: f64) -> String {
+        self.status_line_at(shell, self.0.join("client/app"), week)
+    }
+    fn status_line_at(&self, mut shell: Command, cwd: PathBuf, week: f64) -> String {
         let input = json!({ "session_id": "s1", "cwd": cwd, "workspace": { "current_dir": cwd },
             "rate_limits": { "seven_day": { "used_percentage": week, "resets_at": 1_900_000_000 } } });
         let settings = self.settings();
         let command = settings["statusLine"]["command"].as_str().unwrap();
-        let mut child = self
-            .command("sh", &["-c", command])
+        let mut child = shell
+            .arg(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .unwrap();
+            .expect("the shell on the PATH (Windows: run the tests from Git Bash)");
         child
             .stdin
             .take()
@@ -161,6 +169,95 @@ fn on_a_reading_and_off() {
     assert!(!home.state().exists());
 }
 
+/// PRIVACY: a home folder's name is a username, whichever variable names the folder.
+#[test]
+fn a_session_in_either_home_folder_has_no_repo_name() {
+    let (url, rx) = api(|| {});
+    let home = Home::new("homes", &mine());
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    let other = home.0.join("Jane Doe");
+    std::fs::create_dir_all(&other).unwrap();
+    // The CLI's own home is HOME on Unix and USERPROFILE on Windows; the other one varies.
+    let var = if cfg!(windows) { "HOME" } else { "USERPROFILE" };
+    for (cwd, week) in [(home.0.clone(), 1.0), (other.clone(), 2.0)] {
+        let mut shell = home.command("sh", &["-c"]);
+        shell.env("MSYSTEM", "MINGW64").env(var, &other);
+        assert_eq!(home.status_line_at(shell, cwd, week), "it's mine\n");
+        let sent = next(&rx);
+        assert!(sent.contains("\"repo\":\"unknown\""), "{sent}");
+    }
+}
+
+/// Without Git Bash, Claude Code on Windows runs the status line in PowerShell.
+#[cfg(windows)]
+#[test]
+fn a_reading_in_powershell() {
+    let (url, rx) = api(|| {});
+    let mine = json!({ "statusLine": { "type": "command",
+        "command": "$in = [Console]::In.ReadToEnd() | ConvertFrom-Json; Write-Output \"it's $($in.session_id)\"" } });
+    let home = Home::new("powershell", &mine);
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    let mut shell = home.command("powershell", &["-NoProfile", "-Command"]);
+    shell.env_remove("MSYSTEM");
+    assert_eq!(home.status_line_in(shell, 7.0).trim_end(), "it's s1");
+    assert!(next(&rx).contains("\"used_percentage\":7.0"));
+    home.ok(&["limits", "off"]);
+    assert_eq!(next(&rx), "DELETE /v1/limits ");
+    assert_eq!(home.settings(), mine);
+}
+
+/// Claude Code ends a running status line, with every process below it, when the next
+/// update comes. The sender has to outlive that, or the reading is lost.
+#[cfg(windows)]
+#[test]
+fn a_cancelled_status_line_does_not_stop_the_sender() {
+    let (url, rx) = api(|| {});
+    let slow = json!({ "statusLine": { "type": "command", "command": "sleep 20" } });
+    let home = Home::new("cancel", &slow);
+    home.ok(&["limits", "on", "--api-url", &url]);
+    next(&rx);
+    // From here an API that never answers, so the sender waits for it.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let state = std::fs::read_to_string(home.state()).unwrap();
+    let silent_url = format!("http://{}", silent.local_addr().unwrap());
+    std::fs::write(home.state(), state.replace(&url, &silent_url)).unwrap();
+
+    let input = json!({ "session_id": "s1", "cwd": home.0,
+        "rate_limits": { "seven_day": { "used_percentage": 5, "resets_at": 1_900_000_000 } } });
+    let mut line = home
+        .command(BIN, &["statusline"])
+        .env("MSYSTEM", "MINGW64")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = line.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let (mut sender, _) = silent.accept().unwrap();
+    let pid = line.id().to_string();
+    let killed = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid])
+        .output()
+        .unwrap();
+    assert!(killed.status.success(), "{killed:?}");
+    let _ = line.wait();
+    // Reads the request, then waits: a living sender keeps the connection open.
+    sender
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let end = loop {
+        match sender.read(&mut [0; 4096]) {
+            Ok(0) => break "closed".to_string(),
+            Ok(_) => {}
+            Err(e) => break format!("{:?}", e.kind()),
+        }
+    };
+    assert_eq!(end, "TimedOut", "the sender was killed");
+}
+
 #[test]
 fn a_change_made_during_the_request_survives() {
     let settings = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
@@ -202,6 +299,8 @@ fn an_unreachable_api_changes_nothing_on_and_still_turns_off() {
     assert_eq!(next(&rx), "DELETE /v1/limits ");
 }
 
+// Not on Windows: there the command has no fallback (see `windows_wrapper`).
+#[cfg(unix)]
 #[test]
 fn the_users_status_line_outlives_our_files() {
     let (url, rx) = api(|| {});
