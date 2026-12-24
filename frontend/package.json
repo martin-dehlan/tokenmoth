@@ -8,7 +8,7 @@
     "prebuild": "node ../scripts/check_web_release.mjs --client-env",
     "build": "next build",
     "start": "next start",
-    "test": "node --test 'lib/*.test.mjs'",
+    "test": "node --test --test-reporter=./requireTests.mjs \"lib/*.test.mjs\"",
     "e2e:stack": "supabase start --workdir e2e && node e2e/keys.mjs",
     "e2e:keys": "node e2e/keys.mjs",
     "e2e": "playwright test",
