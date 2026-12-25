@@ -23,8 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both on Intel: `macos-latest` is arm64, and that pool had no free runner three times in a row
-          # (#370). Apple's SDK builds either target from either machine.
+          # Both on Intel: `macos-latest` is arm64, and that pool had no free runner three times
+          # in a row (#370). Apple's SDK builds either target from either machine.
           - target: aarch64-apple-darwin
             os: macos-26-intel
           - target: x86_64-apple-darwin
@@ -69,6 +69,22 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: cargo build --release -p tokenmoth-cli --target ${{ matrix.target }}
+
+      # This host cannot run the arm64 binary, and npm publishes in the same run. macOS kills an
+      # arm64 binary without a valid signature, so check that and the architecture here.
+      - name: Check mac binary
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          target="${{ matrix.target }}"
+          bin="backend/target/$target/release/tokenmoth"
+          # Explicit `exit 1`: macOS's bash 3.2 ignores a failing [[ ]] under -e.
+          archs="$(lipo -archs "$bin")"
+          case "$target:$archs" in
+            aarch64-apple-darwin:arm64) codesign --verify --strict "$bin" ;;
+            x86_64-apple-darwin:x86_64) "$bin" --version ;;
+            *) echo "::error::$target binary has the wrong architecture: $archs"; exit 1 ;;
+          esac
 
       # bash on every runner (Git Bash on Windows) so the tar/.exe handling is
       # uniform. Windows builds carry a `.exe`; the archive name convention
