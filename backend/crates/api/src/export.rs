@@ -1,11 +1,17 @@
 //! `GET /v1/export`: the user's data as a download (#29, #372).
 //!
-//! `format=json` is one file: the sessions, each with its usage split, and the
-//! limit readings; it ignores `data`. A CSV file holds one table, picked with `data`:
-//! `sessions` (default), `models` (one line per session, model and price
-//! condition) or `limits`.
+//! `format=json` is one file with every field the app's tables hold about the user
+//! (#383); it ignores `data`. `since` limits its sessions and limit readings only.
+//! The few columns left out are in `tests::LEFT_OUT`, each with the reason, and a
+//! new column fails a test until it is listed. Supabase's own `auth` schema (the
+//! sign-in: linked Google or GitHub identity, sign-in sessions) is left out: Supabase
+//! manages it and its layout can change without a migration here. The settings page
+//! says so and offers it by email.
+//!
+//! A CSV file holds one table, picked with `data`: `sessions` (default), `models`
+//! (one line per session, model and price condition) or `limits`.
 
-use crate::{auth_supabase_user, internal, parse_since, usage, AppState};
+use crate::{auth_supabase_user, internal, mask_key, parse_since, usage, AppState};
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -14,6 +20,8 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::{types::Json as Jsonb, PgExecutor};
+use std::collections::HashMap;
 
 #[derive(Deserialize)]
 pub struct ExportQuery {
@@ -50,9 +58,85 @@ struct LimitReading {
     repo: String,
 }
 
+/// The stored fields of a session that only the JSON file has.
+#[derive(sqlx::FromRow, Serialize)]
+struct SessionDetails {
+    #[serde(skip)]
+    session_id: String,
+    project_path: String,
+    /// When the server first received the session.
+    created_at: DateTime<Utc>,
+    cli_version: Option<String>,
+    counting_version: i16,
+    hook_overhead_tokens: i64,
+    hook_overhead_breakdown: Jsonb<serde_json::Value>,
+    mcp_servers: Jsonb<serde_json::Value>,
+    mcp_calls: Jsonb<serde_json::Value>,
+    baseline_tokens: i64,
+    turn_count: i64,
+    /// One entry per turn, in `TOKEN_ORDER`. Typed: a JSON value per number would
+    /// take many times the memory.
+    turn_usage: Jsonb<Vec<[i64; 4]>>,
+    /// Per model, in `TOKEN_ORDER`.
+    model_usage: Jsonb<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct FullSession {
+    #[serde(flatten)]
+    session: Session,
+    #[serde(flatten)]
+    details: Option<SessionDetails>,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct Account {
+    id: uuid::Uuid,
+    supabase_user_id: Option<uuid::Uuid>,
+    email: String,
+    created_at: DateTime<Utc>,
+    /// 0 = no budget.
+    budget_usd: f64,
+    limits_on: bool,
+    plan: String,
+    stripe_customer_id: Option<String>,
+    stripe_subscription_id: Option<String>,
+    subscription_status: Option<String>,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct ApiKey {
+    id: uuid::Uuid,
+    label: Option<String>,
+    /// As on the settings page. The key itself is not stored, its hash is left out.
+    #[sqlx(rename = "key_prefix")]
+    masked: String,
+    created_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct RepoGroupMember {
+    repo: String,
+    group_name: String,
+    created_at: DateTime<Utc>,
+}
+
+/// What the four numbers in `turn_usage` and `model_usage` are.
+const TOKEN_ORDER: [&str; 4] = [
+    "input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "output_tokens",
+];
+
 #[derive(Serialize)]
 struct ExportFile {
-    sessions: Vec<Session>,
+    account: Account,
+    api_keys: Vec<ApiKey>,
+    repo_groups: Vec<RepoGroupMember>,
+    token_order: [&'static str; 4],
+    sessions: Vec<FullSession>,
     limit_readings: Vec<LimitReading>,
 }
 
@@ -74,11 +158,11 @@ fn csv_field(s: &str) -> String {
 }
 
 async fn sessions(
-    st: &AppState,
+    db: impl PgExecutor<'_>,
     user_id: uuid::Uuid,
     cutoff: Option<DateTime<Utc>>,
 ) -> Result<Vec<Session>, sqlx::Error> {
-    let rows = usage::export_rows(&st.db, user_id, cutoff).await?;
+    let rows = usage::export_rows(db, user_id, cutoff).await?;
     let mut out: Vec<Session> = Vec::new();
     // The lines of one session follow each other.
     for r in rows {
@@ -105,7 +189,7 @@ async fn sessions(
 }
 
 async fn limit_readings(
-    st: &AppState,
+    db: impl PgExecutor<'_>,
     user_id: uuid::Uuid,
     cutoff: Option<DateTime<Utc>>,
 ) -> Result<Vec<LimitReading>, sqlx::Error> {
@@ -117,8 +201,78 @@ async fn limit_readings(
     )
     .bind(user_id)
     .bind(cutoff)
-    .fetch_all(&st.db)
+    .fetch_all(db)
     .await
+}
+
+/// The whole JSON file, read from one snapshot: a report that arrives meanwhile
+/// cannot make its parts disagree.
+async fn export_file(
+    db: &sqlx::PgPool,
+    user_id: uuid::Uuid,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<ExportFile, sqlx::Error> {
+    let mut tx = db
+        .begin_with("begin isolation level repeatable read read only")
+        .await?;
+    let account = sqlx::query_as(
+        "select id, supabase_user_id, email, created_at, budget_usd, limits_on, plan,
+                stripe_customer_id, stripe_subscription_id, subscription_status
+         from users where id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let mut api_keys: Vec<ApiKey> = sqlx::query_as(
+        "select id, label, key_prefix, created_at, revoked_at from api_keys
+         where user_id = $1 order by created_at desc",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for k in &mut api_keys {
+        k.masked = mask_key(&k.masked);
+    }
+    let repo_groups = sqlx::query_as(
+        "select repo, group_name, created_at from repo_aliases
+         where user_id = $1 order by group_name, repo",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let details: Vec<SessionDetails> = sqlx::query_as(
+        "select session_id, project_path, created_at, cli_version, counting_version,
+                hook_overhead_tokens, hook_overhead_breakdown, mcp_servers, mcp_calls,
+                baseline_tokens, turn_count, turn_usage, model_usage
+         from token_logs
+         where user_id = $1 and ($2::timestamptz is null or ended_at >= $2)",
+    )
+    .bind(user_id)
+    .bind(cutoff)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut details: HashMap<String, SessionDetails> = details
+        .into_iter()
+        .map(|d| (d.session_id.clone(), d))
+        .collect();
+    let sessions = sessions(&mut *tx, user_id, cutoff)
+        .await?
+        .into_iter()
+        .map(|session| FullSession {
+            details: details.remove(&session.session_id),
+            session,
+        })
+        .collect();
+    let limit_readings = limit_readings(&mut *tx, user_id, cutoff).await?;
+    tx.commit().await?;
+    Ok(ExportFile {
+        account,
+        api_keys,
+        repo_groups,
+        token_order: TOKEN_ORDER,
+        sessions,
+        limit_readings,
+    })
 }
 
 // New columns go at the end: spreadsheets and scripts may read by position.
@@ -199,12 +353,9 @@ pub async fn export(
         parse_since(&since).ok_or((StatusCode::BAD_REQUEST, "invalid `since`".to_string()))?;
 
     if q.format.as_deref() == Some("json") {
-        let file = ExportFile {
-            sessions: sessions(&st, user_id, cutoff).await.map_err(internal)?,
-            limit_readings: limit_readings(&st, user_id, cutoff)
-                .await
-                .map_err(internal)?,
-        };
+        let file = export_file(&st.db, user_id, cutoff)
+            .await
+            .map_err(internal)?;
         let name = "attachment; filename=\"tokenmoth-export.json\"";
         return Ok(([(header::CONTENT_DISPOSITION, name)], Json(file)).into_response());
     }
@@ -212,16 +363,16 @@ pub async fn export(
     let (name, csv) = match q.data.as_deref().unwrap_or("sessions") {
         "sessions" => (
             "attachment; filename=\"tokenmoth-export.csv\"",
-            sessions_csv(&sessions(&st, user_id, cutoff).await.map_err(internal)?),
+            sessions_csv(&sessions(&st.db, user_id, cutoff).await.map_err(internal)?),
         ),
         "models" => (
             "attachment; filename=\"tokenmoth-export-models.csv\"",
-            models_csv(&sessions(&st, user_id, cutoff).await.map_err(internal)?),
+            models_csv(&sessions(&st.db, user_id, cutoff).await.map_err(internal)?),
         ),
         "limits" => (
             "attachment; filename=\"tokenmoth-export-limits.csv\"",
             limits_csv(
-                &limit_readings(&st, user_id, cutoff)
+                &limit_readings(&st.db, user_id, cutoff)
                     .await
                     .map_err(internal)?,
             ),
@@ -403,6 +554,287 @@ mod tests {
 
         let (s, _) = call(&app, "GET", "/v1/export?data=nope", Some(&jwt), None).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+        db.drop_db().await;
+    }
+
+    /// Where each stored column is in the JSON file (a JSON pointer into the
+    /// export of `json_export_has_every_stored_field_of_the_caller_only`).
+    const EXPORTED: &[(&str, &str, &str)] = &[
+        ("users", "id", "/account/id"),
+        ("users", "supabase_user_id", "/account/supabase_user_id"),
+        ("users", "email", "/account/email"),
+        ("users", "created_at", "/account/created_at"),
+        ("users", "budget_usd", "/account/budget_usd"),
+        ("users", "limits_on", "/account/limits_on"),
+        ("users", "plan", "/account/plan"),
+        ("users", "stripe_customer_id", "/account/stripe_customer_id"),
+        (
+            "users",
+            "stripe_subscription_id",
+            "/account/stripe_subscription_id",
+        ),
+        (
+            "users",
+            "subscription_status",
+            "/account/subscription_status",
+        ),
+        ("api_keys", "id", "/api_keys/0/id"),
+        ("api_keys", "label", "/api_keys/0/label"),
+        ("api_keys", "created_at", "/api_keys/0/created_at"),
+        ("api_keys", "revoked_at", "/api_keys/0/revoked_at"),
+        ("repo_aliases", "repo", "/repo_groups/0/repo"),
+        ("repo_aliases", "group_name", "/repo_groups/0/group_name"),
+        ("repo_aliases", "created_at", "/repo_groups/0/created_at"),
+        ("token_logs", "session_id", "/sessions/0/session_id"),
+        ("token_logs", "repo", "/sessions/0/repo"),
+        ("token_logs", "project_path", "/sessions/0/project_path"),
+        ("token_logs", "input_tokens", "/sessions/0/input_tokens"),
+        ("token_logs", "output_tokens", "/sessions/0/output_tokens"),
+        (
+            "token_logs",
+            "cache_read_input_tokens",
+            "/sessions/0/cache_read_input_tokens",
+        ),
+        (
+            "token_logs",
+            "cache_creation_input_tokens",
+            "/sessions/0/cache_creation_input_tokens",
+        ),
+        ("token_logs", "model", "/sessions/0/model"),
+        ("token_logs", "ended_at", "/sessions/0/ended_at"),
+        ("token_logs", "created_at", "/sessions/0/created_at"),
+        (
+            "token_logs",
+            "hook_overhead_tokens",
+            "/sessions/0/hook_overhead_tokens",
+        ),
+        (
+            "token_logs",
+            "hook_overhead_breakdown",
+            "/sessions/0/hook_overhead_breakdown/lint-hook",
+        ),
+        ("token_logs", "mcp_servers", "/sessions/0/mcp_servers/0"),
+        ("token_logs", "mcp_calls", "/sessions/0/mcp_calls/moth-mcp"),
+        (
+            "token_logs",
+            "baseline_tokens",
+            "/sessions/0/baseline_tokens",
+        ),
+        ("token_logs", "turn_count", "/sessions/0/turn_count"),
+        ("token_logs", "turn_usage", "/sessions/0/turn_usage/0/0"),
+        (
+            "token_logs",
+            "model_usage",
+            "/sessions/0/model_usage/claude-opus-5-5/0",
+        ),
+        ("token_logs", "source", "/sessions/0/source"),
+        ("token_logs", "cli_version", "/sessions/0/cli_version"),
+        (
+            "token_logs",
+            "counting_version",
+            "/sessions/0/counting_version",
+        ),
+        ("token_logs", "usage_buckets", "/sessions/0/usage/0/model"),
+        (
+            "limit_readings",
+            "limit_window",
+            "/limit_readings/0/limit_window",
+        ),
+        ("limit_readings", "resets_at", "/limit_readings/0/resets_at"),
+        (
+            "limit_readings",
+            "session_id",
+            "/limit_readings/0/session_id",
+        ),
+        ("limit_readings", "repo", "/limit_readings/0/repo"),
+        ("limit_readings", "used_pct", "/limit_readings/0/used_pct"),
+        ("limit_readings", "created_at", "/limit_readings/0/read_at"),
+    ];
+
+    /// Stored, but not in the export, each with the reason.
+    const LEFT_OUT: &[(&str, &str, &str)] = &[
+        (
+            "api_keys",
+            "key_hash",
+            "a login credential, not information about the person",
+        ),
+        (
+            "api_keys",
+            "key_prefix",
+            "part of the secret; the file has the mask the settings page shows",
+        ),
+        ("api_keys", "user_id", "the same value as account.id"),
+        ("repo_aliases", "user_id", "the same value as account.id"),
+        ("token_logs", "user_id", "the same value as account.id"),
+        ("limit_readings", "user_id", "the same value as account.id"),
+        (
+            "token_logs",
+            "id",
+            "a row number across all accounts; it would show how much others store",
+        ),
+        (
+            "limit_readings",
+            "id",
+            "a row number across all accounts; it would show how much others store",
+        ),
+    ];
+
+    /// An account with made-up data in every table; every name starts with `tag`.
+    async fn full_account(app: &Router, db: &sqlx::PgPool, tag: &str) -> (String, String) {
+        let email = format!("{tag}@example.com");
+        let jwt = web_jwt(&email);
+        let label = json!({ "label": format!("{tag} laptop") });
+        let (s, v) = call(app, "POST", "/v1/keys", Some(&jwt), Some(label)).await;
+        assert_eq!(s, StatusCode::CREATED);
+        let key = v["key"].as_str().unwrap().to_string();
+        let id = v["id"].as_str().unwrap().to_string();
+
+        let repo = format!("{tag}-repo");
+        let session = json!({ "session_id": format!("{tag}-session"), "project_path": repo,
+            "repo": repo, "model": "claude-opus-5-5", "counting_version": 2,
+            "input_tokens": 10, "cache_read_input_tokens": 5,
+            "cache_creation_input_tokens": 4, "output_tokens": 8,
+            "usage_buckets": [{ "model": "claude-opus-5-5", "input": 10, "cache_read": 5,
+                "cache_write_1h": 4, "output": 8 }],
+            "model_usage": { "claude-opus-5-5": [10, 5, 4, 8] },
+            "hook_overhead_tokens": 6, "hook_overhead_breakdown": { "lint-hook": 6 },
+            "mcp_servers": ["moth-mcp"], "mcp_calls": { "moth-mcp": 3 },
+            "baseline_tokens": 7, "turn_count": 2,
+            "turn_usage": [[4, 2, 4, 3], [6, 3, 0, 5]],
+            "cli_version": "9.8.7", "ended_at": "2020-01-02T03:04:05Z" });
+        let (s, _) = call(app, "POST", "/v1/telemetry", Some(&key), Some(session)).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        let resets_at = (Utc::now() + chrono::Duration::hours(48)).timestamp();
+        for body in [
+            json!({}),
+            json!({ "session_id": format!("{tag}-session"), "repo": repo,
+                "seven_day": { "used_percentage": 12.5, "resets_at": resets_at } }),
+        ] {
+            let (s, _) = call(app, "POST", "/v1/limits", Some(&key), Some(body)).await;
+            assert_eq!(s, StatusCode::ACCEPTED);
+        }
+        let budget = json!({ "budget_usd": 12.0 });
+        let (s, _) = call(app, "PUT", "/v1/budget", Some(&jwt), Some(budget)).await;
+        assert_eq!(s, StatusCode::OK);
+        let user: uuid::Uuid = sqlx::query_scalar(
+            "update users set stripe_customer_id = $2 || '-customer',
+                    stripe_subscription_id = $2 || '-subscription', subscription_status = 'none'
+              where email = $1 returning id",
+        )
+        .bind(&email)
+        .bind(tag)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        sqlx::query("insert into repo_aliases (user_id, repo, group_name) values ($1, $2, $3)")
+            .bind(user)
+            .bind(&repo)
+            .bind(format!("{tag}-group"))
+            .execute(db)
+            .await
+            .unwrap();
+        let revoke = format!("/v1/keys/{id}/revoke");
+        let (s, _) = call(app, "POST", &revoke, Some(&jwt), None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        (jwt, key)
+    }
+
+    #[tokio::test]
+    async fn json_export_has_every_stored_field_of_the_caller_only() {
+        let Some(db) = migrated_db().await else {
+            return;
+        };
+        let app = app(&db.pool);
+        let (jwt, key) = full_account(&app, &db.pool, "mine").await;
+        let (other_jwt, _) = full_account(&app, &db.pool, "other").await;
+        let uri = "/v1/export?format=json&since=all";
+        let (s, v) = call(&app, "GET", uri, Some(&jwt), None).await;
+        assert_eq!(s, StatusCode::OK);
+
+        for (table, column, pointer) in EXPORTED {
+            let found = v.pointer(pointer).is_some_and(|x| !x.is_null());
+            assert!(found, "{table}.{column} is not at {pointer}: {v:#}");
+        }
+
+        assert_eq!(v["account"]["email"], "mine@example.com");
+        assert_eq!(v["account"]["budget_usd"], 12.0);
+        assert_eq!(v["account"]["limits_on"], true);
+        assert_eq!(v["api_keys"][0]["label"], "mine laptop");
+        assert_eq!(v["repo_groups"][0]["repo"], "mine-repo");
+        assert_eq!(v["repo_groups"][0]["group_name"], "mine-group");
+        let session = &v["sessions"][0];
+        assert_eq!(
+            session["hook_overhead_breakdown"],
+            json!({ "lint-hook": 6 })
+        );
+        assert_eq!(session["mcp_servers"], json!(["moth-mcp"]));
+        assert_eq!(session["mcp_calls"], json!({ "moth-mcp": 3 }));
+        assert_eq!(session["turn_usage"], json!([[4, 2, 4, 3], [6, 3, 0, 5]]));
+        assert_eq!(
+            session["model_usage"],
+            json!({ "claude-opus-5-5": [10, 5, 4, 8] })
+        );
+        assert_eq!(session["baseline_tokens"], 7);
+        assert_eq!(session["turn_count"], 2);
+        assert_eq!(session["cli_version"], "9.8.7");
+        assert_eq!(
+            v["token_order"],
+            json!([
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens"
+            ])
+        );
+
+        // Never the key, more of it than the settings page shows, or its hash.
+        let text = v.to_string();
+        assert!(!text.contains(&key[..11]), "{v:#}");
+        assert!(!text.contains(&crate::hash_key(&key)), "{v:#}");
+
+        // Each account gets its own rows, and nothing of the other one.
+        for list in ["api_keys", "repo_groups", "sessions", "limit_readings"] {
+            assert_eq!(v[list].as_array().unwrap().len(), 1, "{list}");
+        }
+        assert!(!text.contains("other"), "{v:#}");
+        let (_, other) = call(&app, "GET", uri, Some(&other_jwt), None).await;
+        assert_eq!(other["account"]["email"], "other@example.com");
+        assert_ne!(other["account"]["id"], v["account"]["id"]);
+        assert!(!other.to_string().contains("mine"), "{other:#}");
+
+        // `since` limits the sessions and readings, not the account itself.
+        let uri = "/v1/export?format=json&since=30d";
+        let (_, recent) = call(&app, "GET", uri, Some(&jwt), None).await;
+        assert_eq!(recent["sessions"], json!([]));
+        assert_eq!(recent["api_keys"], v["api_keys"]);
+        assert_eq!(recent["repo_groups"], v["repo_groups"]);
+        db.drop_db().await;
+    }
+
+    /// A new column fails here until it is in the export or left out with a reason.
+    #[tokio::test]
+    async fn every_stored_column_is_exported_or_left_out_with_a_reason() {
+        let Some(db) = migrated_db().await else {
+            return;
+        };
+        let stored: Vec<(String, String)> = sqlx::query_as(
+            "select c.table_name::text, c.column_name::text
+               from information_schema.columns c
+               join information_schema.tables t using (table_schema, table_name)
+              where c.table_schema not in ('pg_catalog', 'information_schema')
+                and t.table_type = 'BASE TABLE' and c.table_name <> '_sqlx_migrations'
+              order by 1, 2",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let mut listed: Vec<(String, String)> = EXPORTED
+            .iter()
+            .chain(LEFT_OUT)
+            .map(|(table, column, _)| (table.to_string(), column.to_string()))
+            .collect();
+        listed.sort();
+        assert_eq!(stored, listed);
         db.drop_db().await;
     }
 }

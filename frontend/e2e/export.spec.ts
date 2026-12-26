@@ -28,6 +28,9 @@ test.beforeAll(async () => {
     counting_version: 2,
     input_tokens: 30,
     output_tokens: 9,
+    mcp_servers: ["e2e-mcp"],
+    turn_count: 1,
+    turn_usage: [[10, 0, 0, 8]],
     usage_buckets: [
       { model: "claude-opus-5-5", input: 10, output: 8 },
       { model: "claude-haiku-5-5", subagent: true, input: 20, output: 1 },
@@ -62,6 +65,11 @@ test("X2 · data export: JSON and the three CSV files", async ({ page }) => {
     ["claude-opus-5-5", false],
     ["claude-haiku-5-5", true],
   ]);
+  expect(session.mcp_servers).toEqual(["e2e-mcp"]);
+  expect(session.turn_usage).toEqual([[10, 0, 0, 8]]);
+  expect(json.account.email).toContain("@");
+  expect(json.api_keys.map((k: { label: string }) => k.label)).toContain("e2e export");
+  expect(JSON.stringify(json)).not.toContain(key);
   expect(json.limit_readings.map((r: { used_pct: number }) => r.used_pct)).toEqual([12.5]);
 
   expect(await download("Sessions CSV", "tokenmoth-export.csv")).toMatch(

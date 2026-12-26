@@ -211,7 +211,7 @@ pub struct ExportUsageRow {
 
 /// Every session of the user since `cutoff`, newest first, its lines in a row.
 pub async fn export_rows(
-    db: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     user_id: uuid::Uuid,
     cutoff: Option<DateTime<Utc>>,
 ) -> Result<Vec<ExportUsageRow>, sqlx::Error> {
