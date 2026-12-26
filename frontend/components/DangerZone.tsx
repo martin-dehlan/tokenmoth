@@ -44,9 +44,10 @@ export default function DangerZone() {
           Download the data TokenMoth stores about you (right of access &amp; data portability, GDPR
           Art. 15/20). The JSON file has your account, budget, API key labels, repo groups, limit
           readings, and every session with its tokens per model, subagent and turn, hooks and MCP
-          servers. It never contains an API key. The CSV files have the main columns of one table
-          each. A session marked <span className="font-mono">old_estimate</span> was counted by
-          an older CLI version.
+          servers. It never contains an API key. The record of your Google or GitHub sign-in at
+          Supabase is not in the file: email us for it, the address is in the privacy policy. The CSV
+          files have the main columns of one table each. A session marked{" "}
+          <span className="font-mono">old_estimate</span> was counted by an older CLI version.
         </p>
         <div className="flex flex-wrap gap-2">
           <a href="/api/export?format=json&since=all" download className="btn text-muted">
