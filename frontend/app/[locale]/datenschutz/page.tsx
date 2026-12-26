@@ -130,7 +130,8 @@ function En() {
       <p>
         Our server calculates the estimated cost of every session from this data. If you merge repositories
         into a group, in the dashboard or with <code>tokenmoth group</code>, we also store the
-        group&apos;s name and its repositories.
+        group&apos;s name and its repositories. We also store the monthly budget you set in the
+        dashboard and the names you give your API keys.
       </p>
       <p>
         <strong>Transcripts/source code are not transmitted.</strong> Legal basis: performance of a
@@ -303,6 +304,8 @@ function De() {
         Die geschätzten Kosten jeder Session berechnet unser Server aus diesen Daten. Fasst du
         Repositories zu einer Gruppe zusammen, im Dashboard oder mit{" "}
         <code>tokenmoth group</code>, speichern wir auch den Namen der Gruppe und ihre Repositories.
+        Außerdem speichern wir das Monatsbudget, das du im Dashboard festlegst, und die Namen, die du
+        deinen API-Schlüsseln gibst.
       </p>
       <p>
         <strong>Transcripts/Quellcode-Inhalte werden nicht übertragen.</strong> Rechtsgrundlage:

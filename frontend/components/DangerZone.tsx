@@ -41,9 +41,11 @@ export default function DangerZone() {
       <div>
         <h3 className="text-[12px] font-medium text-ink mb-1">Export your data</h3>
         <p className="text-[12px] text-muted mb-3">
-          Download your sessions, their tokens per model and subagent, and your limit readings
-          (right of access &amp; data portability, GDPR Art. 15/20). JSON is one file, CSV one file
-          per table. A session marked <span className="font-mono">old_estimate</span> was counted by
+          Download the data TokenMoth stores about you (right of access &amp; data portability, GDPR
+          Art. 15/20). The JSON file has your account, budget, API key labels, repo groups, limit
+          readings, and every session with its tokens per model, subagent and turn, hooks and MCP
+          servers. It never contains an API key. The CSV files have the main columns of one table
+          each. A session marked <span className="font-mono">old_estimate</span> was counted by
           an older CLI version.
         </p>
         <div className="flex flex-wrap gap-2">
