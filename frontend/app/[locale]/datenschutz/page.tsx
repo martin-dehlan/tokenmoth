@@ -75,6 +75,9 @@ function En() {
       <h3>a) Account & authentication</h3>
       <p>
         When you sign in (OAuth login via Supabase) we process your email address and a user ID.
+        Supabase also stores the name, username and profile picture address that Google or GitHub
+        sends with your sign-in, and can store the IP address and browser identifier for each login
+        session. We do not use this data in the dashboard.
         Legal basis: performance of a contract (Art. 6(1)(b) GDPR).
       </p>
       <h3>b) Usage / telemetry data</h3>
@@ -243,8 +246,10 @@ function De() {
       <h3>a) Account & Authentifizierung</h3>
       <p>
         Bei der Anmeldung (Login über einen OAuth-Anbieter via Supabase) verarbeiten wir deine
-        E-Mail-Adresse und eine Nutzer-ID. Rechtsgrundlage: Vertragserfüllung (Art. 6 Abs. 1 lit. b
-        DSGVO).
+        E-Mail-Adresse und eine Nutzer-ID. Supabase speichert außerdem den Namen, den Nutzernamen und
+        die Adresse des Profilbilds, die Google oder GitHub bei der Anmeldung übermittelt, und kann zu
+        jeder Login-Sitzung die IP-Adresse und die Browserkennung speichern. Im Dashboard verwenden
+        wir diese Daten nicht. Rechtsgrundlage: Vertragserfüllung (Art. 6 Abs. 1 lit. b DSGVO).
       </p>
       <h3>b) Nutzungs-/Telemetriedaten</h3>
       <p>
