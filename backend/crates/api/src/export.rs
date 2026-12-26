@@ -5,8 +5,8 @@
 //! The few columns left out are in `tests::LEFT_OUT`, each with the reason, and a
 //! new column fails a test until it is listed. Supabase's own `auth` schema (the
 //! sign-in: linked Google or GitHub identity, sign-in sessions) is left out: Supabase
-//! manages it, its layout can change without a migration here, and it does not exist
-//! on a self-hosted server. The settings page says so and offers it by email.
+//! manages it and its layout can change without a migration here. The settings page
+//! says so and offers it by email.
 //!
 //! A CSV file holds one table, picked with `data`: `sessions` (default), `models`
 //! (one line per session, model and price condition) or `limits`.
