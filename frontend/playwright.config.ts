@@ -49,6 +49,8 @@ export default defineConfig({
     { name: "setup", testMatch: /.*\.setup\.ts/ },
     {
       name: "chromium",
+      // *.test.mjs in e2e/ are the tool tests of `npm test`, not browser specs.
+      testMatch: /.*\.spec\.ts/,
       use: { ...devices["Desktop Chrome"], channel: "chrome" },
       dependencies: ["setup"],
     },
