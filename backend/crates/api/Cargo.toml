@@ -35,6 +35,10 @@ jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_r
 sha2 = "0.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
+# jsonwebtoken's crypto needs the NASM assembler on Windows. With this feature
+# it takes the objects shipped in aws-lc-sys when NASM is not installed (#382).
+[target.'cfg(windows)'.dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["prebuilt-nasm"] }
 
 [dev-dependencies]
 # Only to generate ES256 keys in tests; the same crate jsonwebtoken uses.
