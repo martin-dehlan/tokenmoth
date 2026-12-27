@@ -94,7 +94,17 @@ test("package-run still packages a run that stopped before its first row", (t) =
   assert.equal(runsOf(root).length, 1);
 });
 
-test("keys.mjs starts the CLI through the shell and reads CRLF output", (t) => {
+function runKeys(root, bin) {
+  return spawnSync(process.execPath, [join(root, "e2e", "keys.mjs")], {
+    encoding: "utf8",
+    cwd: tmpdir(),
+    env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
+  });
+}
+
+// The start of a .cmd shim (the ENOENT of #382) is exercised only when this
+// runs on Windows: elsewhere a direct start finds the stand-in as well.
+test("keys.mjs asks the CLI for the e2e project and reads CRLF output", (t) => {
   const root = sandbox(t, "keys.mjs");
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -105,14 +115,23 @@ test("keys.mjs starts the CLI through the shell and reads CRLF output", (t) => {
   writeFileSync(join(bin, "supabase"), '#!/bin/sh\ncat "$5/supabase/status.txt"\n');
   chmodSync(join(bin, "supabase"), 0o755);
   writeFileSync(join(bin, "supabase.cmd"), '@type "%5\\supabase\\status.txt"\r\n');
-  const r = spawnSync(process.execPath, [join(root, "e2e", "keys.mjs")], {
-    encoding: "utf8",
-    cwd: tmpdir(),
-    env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
-  });
+  const r = runKeys(root, bin);
   assert.equal(r.status, 0, r.stderr);
   const env = readFileSync(join(root, ".env.e2e.local"), "utf8");
   assert.match(env, /^E2E_SUPABASE_URL=http:\/\/127\.0\.0\.1:1$/m);
   assert.match(env, /^E2E_SUPABASE_JWT_SECRET=fake-jwt$/m);
   assert.doesNotMatch(r.stdout, /fake-/);
+});
+
+test("keys.mjs says what to check when the CLI fails, and writes no file", (t) => {
+  const root = sandbox(t, "keys.mjs");
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "supabase"), "#!/bin/sh\nexit 1\n");
+  chmodSync(join(bin, "supabase"), 0o755);
+  writeFileSync(join(bin, "supabase.cmd"), "@exit /b 1\r\n");
+  const r = runKeys(root, bin);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /^e2e:keys: `supabase status` failed/);
+  assert.equal(existsSync(join(root, ".env.e2e.local")), false);
 });

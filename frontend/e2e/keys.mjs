@@ -12,11 +12,17 @@ const here = dirname(fileURLToPath(import.meta.url));
 // Through the shell, as npm runs e2e:stack: on Windows the CLI can be npm's
 // supabase.cmd, which Node does not start directly (#382). The command is a
 // constant, so no path needs quoting.
-const out = execSync("supabase status -o env --workdir e2e", {
-  cwd: join(here, ".."),
-  encoding: "utf8",
-  stdio: ["ignore", "pipe", "ignore"],
-});
+let out;
+try {
+  out = execSync("supabase status -o env --workdir e2e", {
+    cwd: join(here, ".."),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+} catch {
+  console.error("e2e:keys: `supabase status` failed; is the supabase CLI on PATH and the stack running (`npm run e2e:stack`)?");
+  process.exit(1);
+}
 const s = Object.fromEntries(
   out
     .split(/\r?\n/)
