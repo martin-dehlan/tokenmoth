@@ -4,10 +4,15 @@
 // never reached the rows (web server, config) shows up too, so an empty or
 // short file never reads as green.
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import path, { join } from "node:path";
 import type { FullResult, Reporter, TestCase, TestError, TestResult } from "@playwright/test/reporter";
 
 const firstLine = (e: TestError) => (e.message ?? String(e.value ?? "")).split("\n")[0].replace(/\x1b\[[0-9;]*m/g, "");
+
+// Always forward slashes: package-run.mjs reads these lines back, and Windows
+// separates with backslashes (#382). The tests pass path.win32 as `p`.
+export const rowPath = (file: string, cwd = process.cwd(), p: Pick<typeof path, "relative" | "sep"> = path) =>
+  p.relative(cwd, file).split(p.sep).join("/");
 
 export default class RowsReporter implements Reporter {
   private lines: string[] = [];
@@ -23,7 +28,7 @@ export default class RowsReporter implements Reporter {
     }
     const shots = result.attachments
       .filter((a) => a.path && a.contentType === "image/png")
-      .map((a) => relative(process.cwd(), a.path!));
+      .map((a) => rowPath(a.path!));
     this.lines.push(`${ok ? "PASS" : "FAIL"}  ${test.title}`, ...errs, ...shots.map((s) => `    ${s}`));
   }
 

@@ -87,7 +87,11 @@ local app and API read, so nothing falls back to a production value.
 committed. Every screenshot waits until no loading skeleton (`[data-skeleton]`)
 is on screen. Only screenshots of
 the e2e accounts belong there: never `test-results/`, traces or the HTML
-report, which hold session cookies.
+report, which hold session cookies. When the run has card rows but no step
+screenshot, the script fails and writes nothing.
+
+`npm test` covers these scripts (`e2e/tools.test.mjs`), Windows paths included.
+On Windows the screenshots stay PNG, because `sips` exists only on macOS.
 
 A run against a preview needs a preview built against a non-production Supabase
 project and a non-production API (production's preview env points at the
