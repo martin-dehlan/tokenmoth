@@ -4,8 +4,9 @@ import { useState, type ReactNode } from "react";
 import { fmtTokens } from "@/lib/format";
 import type { HookOverhead, McpUsage } from "@/lib/types";
 
-// Optimizer (#153/#154): what to act on, ordered by impact. Dead MCP servers
-// collapse into a single actionable line (they all read "0" — listing each as a
+// Optimizer (#153/#154): what to act on, ordered by impact. Uncalled MCP servers
+// cost little since Claude Code defers tool definitions (#400), so they
+// collapse into a single quiet line (they all read "0" — listing each as a
 // row is pure noise); the active servers stay a ledger table where the numbers
 // vary. Hooks are the small lever. Long lists cap at CAP with a show-more
 // toggle. Side-by-side on wide, stacked on mobile.
@@ -95,8 +96,11 @@ export default function Optimizer({
                 onClick={() => setShowDead((v) => !v)}
                 className="text-left text-[11px] leading-relaxed"
               >
-                <span className="text-warn">{dead.length} never called</span>
-                <span className="text-faint">. Their schemas reload every session. Drop them.</span>
+                <span className="text-muted">{dead.length} never called</span>
+                <span className="text-faint">
+                  . By default, Claude Code loads tool definitions only when needed, so removing
+                  these usually saves little.
+                </span>
                 <span className="ml-1.5 text-[10px] uppercase tracking-label text-muted hover:text-ink">
                   {showDead ? "hide" : "show"}
                 </span>
@@ -145,7 +149,7 @@ export default function Optimizer({
           )}
           <p className="mt-2.5 text-[10px] text-faint leading-relaxed">
             Injected context per hook, projected to a month at this window&apos;s pace, usually a
-            fraction of total usage. The big levers are dead MCP servers and session length.
+            fraction of total usage. The big lever is session length.
           </p>
         </section>
       )}
