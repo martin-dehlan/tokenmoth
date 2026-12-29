@@ -9,6 +9,7 @@
 
 use crate::{atomic_write, live_transcripts, subagent_files, user_home};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -23,6 +24,8 @@ const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct Reported {
     pub api_url: String,
+    /// `account` of the key it was sent with.
+    pub account: String,
     pub transcript: PathBuf,
     pub cwd: String,
     /// `size` of the transcript files when they were read for the report.
@@ -31,8 +34,14 @@ pub struct Reported {
 
 impl Reported {
     pub fn grew(&self, session_id: &str) -> bool {
-        size(session_id, &self.transcript) != self.size
+        // A smaller transcript lost lines, and sending it would lower a good total.
+        size(session_id, &self.transcript) > self.size
     }
+}
+
+/// Tells API keys apart without storing one: the start of the key's SHA-256.
+pub fn account(key: &str) -> String {
+    Sha256::digest(key.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Bytes in all files the report reads. Transcripts are only ever appended to.
@@ -75,9 +84,9 @@ pub fn forget(dir: &Path, session_id: &str) {
     }
 }
 
-/// Sessions reported to `api_url` that ended with lines no report has seen. Drops the
+/// Sessions of this server and account that ended with lines no report has seen. Drops the
 /// notes of sessions that are over or whose transcript is gone.
-pub fn incomplete(dir: &Path, api_url: &str, own: &str) -> Vec<(String, Reported)> {
+pub fn incomplete(dir: &Path, api_url: &str, account: &str, own: &str) -> Vec<(String, Reported)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
@@ -97,7 +106,7 @@ pub fn incomplete(dir: &Path, api_url: &str, own: &str) -> Vec<(String, Reported
         let quiet = SystemTime::now()
             .duration_since(written)
             .unwrap_or_default();
-        if quiet < QUIET || reported.api_url != api_url {
+        if quiet < QUIET || reported.api_url != api_url || reported.account != account {
             continue;
         }
         if reported.grew(id) {

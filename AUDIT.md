@@ -83,10 +83,11 @@ runtime from `cwd` (`git -C <cwd> rev-parse --show-toplevel` → basename).
 
 **Correction 2 (#396):** the transcript is written asynchronously, so a hook can run before
 the last response of its turn is in the file. Each report notes the transcript's size in
-`~/.tokenmoth/sessions/<session id>.json` (local only, it holds paths). The detached report
-looks once more after two seconds, and any later report sends sessions again whose transcript
-has grown since and is no longer being written to. The upsert keeps this from counting twice.
-A session that never reached its first report has no note; only `backfill` finds it.
+`~/.tokenmoth/sessions/<session id>.json` (local only: it holds paths and a fingerprint of
+the key, never the key). The background report looks once more after two seconds. It then
+sends sessions of the same server and account again whose transcript has grown since and is
+no longer being written to. The upsert keeps this from counting twice. A session none of
+whose reports reached the API has no note; only `backfill` finds it.
 
 ## Finding 6 — Stack verdict 🟢
 

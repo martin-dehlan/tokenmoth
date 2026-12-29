@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 struct Home(PathBuf);
 
@@ -26,28 +26,42 @@ impl Home {
     fn note(&self, session: &str) -> PathBuf {
         self.0.join(format!(".tokenmoth/sessions/{session}.json"))
     }
-    /// The hook's process. `detached` is the background half that the hook leaves behind.
-    fn report(&self, session: &str, url: &str, detached: bool) {
+    fn hook(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tokenmoth"));
-        c.args(["report", "--api-url", url])
+        c.arg("report")
+            .args(args)
             .env("HOME", &self.0)
             .env("USERPROFILE", &self.0)
             .env("TOKENMOTH_API_KEY", "tm_test")
             .env_remove("TOKENMOTH_DETACHED")
-            .stdin(Stdio::piped());
-        if detached {
-            c.env("TOKENMOTH_DETACHED", "1");
-        }
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    }
+    /// Runs it with the hook's input until it exits and its output is closed.
+    fn run(&self, session: &str, mut c: Command) {
         let hook = json!({ "session_id": session, "cwd": self.0.join("app"),
             "transcript_path": self.transcript(session) });
         let mut child = c.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(hook.to_string().as_bytes())
-            .unwrap();
-        assert!(child.wait().unwrap().success());
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(hook.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        assert!(child.wait_with_output().unwrap().status.success());
+    }
+    /// A report Claude Code waits for.
+    fn foreground(&self, session: &str, url: &str) {
+        self.run(session, self.hook(&["--api-url", url]));
+    }
+    /// The background half that the installed hook leaves behind.
+    fn background(&self, session: &str, url: &str) {
+        self.background_as(session, url, "tm_test");
+    }
+    fn background_as(&self, session: &str, url: &str, key: &str) {
+        let mut c = self.hook(&["--api-url", url]);
+        c.env("TOKENMOTH_DETACHED", "1")
+            .env("TOKENMOTH_API_KEY", key);
+        self.run(session, c);
     }
 }
 
@@ -98,68 +112,117 @@ fn a_response_written_after_the_hook_ran_is_reported() {
     let transcript = home.transcript("a");
     respond(&transcript, "m1", 10);
     let late = transcript.clone();
-    // The line arrives while the first report is on its way. It is the same line after
-    // the second one, which must not matter.
+    // The line arrives while the first report is on its way.
     let (url, rx) = api(move || {
         if std::fs::read_to_string(&late).unwrap().lines().count() == 1 {
             respond(&late, "m2", 5);
         }
     });
-    home.report("a", &url, true);
+    home.background("a", &url);
     assert_eq!(sent(&rx), ("a".into(), 10, None));
     assert_eq!(sent(&rx), ("a".into(), 15, None));
-    home.report("a", &url, true);
+    home.background("a", &url);
     assert_eq!(sent(&rx), ("a".into(), 15, None));
     assert!(rx.try_recv().is_err(), "a complete session is sent once");
 }
 
 #[test]
-fn the_next_session_completes_one_that_ended_without_a_report() {
+fn a_transcript_that_appears_after_the_hook_ran_is_reported() {
+    let home = Home::new("appears");
+    let (url, rx) = api(|| {});
+    let transcript = home.transcript("a");
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        respond(&transcript, "m1", 10);
+    });
+    home.background("a", &url);
+    writer.join().unwrap();
+    assert_eq!(sent(&rx), ("a".into(), 10, None));
+    assert!(rx.try_recv().is_err());
+}
+
+/// Whoever runs the hook may read its output to the end, so nothing left in the
+/// background may hold it open.
+#[test]
+fn the_installed_hook_does_not_wait_for_the_background_report() {
+    let home = Home::new("detach");
+    let (url, rx) = api(|| std::thread::sleep(Duration::from_secs(3)));
+    respond(&home.transcript("a"), "m1", 10);
+    let start = Instant::now();
+    home.run("a", home.hook(&["--detach", "--api-url", &url]));
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(2500), "{took:?}");
+    assert_eq!(sent(&rx), ("a".into(), 10, None));
+}
+
+#[test]
+fn a_later_session_completes_one_that_ended_without_a_report() {
     let home = Home::new("next");
     let (url, rx) = api(|| {});
     let (a, b) = (home.transcript("a"), home.transcript("b"));
     respond(&a, "m1", 10);
     respond(&b, "m1", 1);
-    home.report("a", &url, false);
+    home.foreground("a", &url);
     assert_eq!(sent(&rx), ("a".into(), 10, None));
+    let only_b = |why: &str| {
+        assert_eq!(sent(&rx).0, "b");
+        assert!(rx.try_recv().is_err(), "{why}");
+    };
 
-    // Still being written to: its own hooks report it.
     respond(&a, "m2", 5);
-    home.report("b", &url, false);
-    assert_eq!(sent(&rx).0, "b");
-    assert!(rx.try_recv().is_err());
+    home.background("b", &url);
+    only_b("still being written to: its own hooks report it");
 
     last_written(&a, MINUTES);
+    home.foreground("b", &url);
+    only_b("Claude Code waits for this report");
+    home.background_as("b", &url, "tm_other_account");
+    only_b("a belongs to another account");
     let (other, other_rx) = api(|| {});
-    home.report("b", &other, false);
+    home.background("b", &other);
     assert_eq!(sent(&other_rx).0, "b");
-    assert!(
-        other_rx.try_recv().is_err(),
-        "a goes only to the server it was reported to"
-    );
+    assert!(other_rx.try_recv().is_err(), "a belongs to another server");
 
-    home.report("b", &url, false);
+    home.background("b", &url);
     assert_eq!(sent(&rx).0, "b");
     let ended = Some("2026-12-01T10:00:00.000Z".to_string());
     assert_eq!(sent(&rx), ("a".into(), 15, ended));
-
-    home.report("b", &url, false);
-    assert_eq!(sent(&rx).0, "b");
-    assert!(rx.try_recv().is_err(), "nothing new in a");
+    home.background("b", &url);
+    only_b("nothing new in a");
 }
 
 #[test]
-fn notes_of_finished_sessions_are_removed() {
+fn a_transcript_that_lost_lines_does_not_lower_the_total() {
+    let home = Home::new("shrunk");
+    let (url, rx) = api(|| {});
+    let a = home.transcript("a");
+    respond(&a, "m1", 10);
+    respond(&a, "m2", 500);
+    respond(&home.transcript("b"), "m1", 1);
+    home.foreground("a", &url);
+    assert_eq!(sent(&rx).1, 510);
+    std::fs::remove_file(&a).unwrap();
+    respond(&a, "m1", 10);
+    last_written(&a, MINUTES);
+    home.background("b", &url);
+    assert_eq!(sent(&rx).0, "b");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn notes_hold_no_key_and_go_when_the_session_is_over() {
     let home = Home::new("notes");
     let (url, _rx) = api(|| {});
     for session in ["old", "gone", "b"] {
         respond(&home.transcript(session), "m1", 1);
-        home.report(session, &url, false);
-        assert!(home.note(session).is_file());
+        home.foreground(session, &url);
+        assert!(!std::fs::read_to_string(home.note(session))
+            .unwrap()
+            .contains("tm_test"));
     }
     last_written(&home.transcript("old"), Duration::from_secs(48 * 60 * 60));
     std::fs::remove_file(home.transcript("gone")).unwrap();
-    home.report("b", &url, false);
+    home.background("b", &url);
     assert!(!home.note("old").exists());
     assert!(!home.note("gone").exists());
     assert!(home.note("b").exists());
