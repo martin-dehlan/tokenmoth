@@ -17,6 +17,7 @@
 //!   * `tokenmoth limits on|off`       — opt-in: the weekly limit per repo (limits.rs).
 
 mod limits;
+mod reported;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
@@ -747,6 +748,9 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     }
     if !local {
         limits::forget_and_say()?;
+        if let Some(dir) = reported::dir() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
     if let Some(cred) = credentials_path() {
         if cred.exists() {
@@ -841,10 +845,11 @@ fn cmd_report(key: Option<&str>, api_url: &str, detach: bool) -> anyhow::Result<
     // must never break the user's session.
     let Some(key) = resolve_key(key) else { return Ok(()) };
 
-    if detach && std::env::var_os("TOKENMOTH_DETACHED").is_none() {
+    let detached = std::env::var_os("TOKENMOTH_DETACHED").is_some();
+    if detach && !detached {
         return spawn_detached(&key, api_url, &buf);
     }
-    process_report(&key, api_url, &buf)
+    process_report(&key, api_url, &buf, detached)
 }
 
 /// `report --dry-run`: print the exact telemetry payload the most recent
@@ -922,39 +927,69 @@ fn hook_session_id(hook: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn process_report(key: &str, api_url: &str, buf: &str) -> anyhow::Result<()> {
+/// `background`: nothing waits for this process, so it can wait for the transcript.
+fn process_report(key: &str, api_url: &str, buf: &str, background: bool) -> anyhow::Result<()> {
     let hook: Value = serde_json::from_str(buf).unwrap_or_else(|_| json!({}));
     // No session id → skip the POST entirely. A defaulted "unknown" id collides
     // globally server-side (every keyless session upserts ONE row). Silent
     // success — hooks must never break a session (audit fix).
     let Some(session_id) = hook_session_id(&hook) else { return Ok(()) };
-    let cwd = hook.get("cwd").and_then(|v| v.as_str()).unwrap_or(".").to_string();
-    let transcript_path = hook.get("transcript_path").and_then(|v| v.as_str());
+    let Some(transcript) = hook.get("transcript_path").and_then(|v| v.as_str()) else { return Ok(()) };
+    let cwd = hook.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
 
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    let notes = reported::dir();
+    let send = |id: &str, transcript: &Path, cwd: &str, over: bool| {
+        let size = reported::size(id, transcript);
+        let Some(body) = report_body(id, transcript, cwd, over) else { return true };
+        // Fire-and-forget: a failed POST must never surface to the user's session.
+        let sent = post_telemetry(&client, api_url, key, &body).unwrap_or(false);
+        if let Some(dir) = notes.as_deref().filter(|_| sent) {
+            let (api_url, transcript) = (api_url.to_string(), transcript.to_path_buf());
+            reported::write(dir, id, &reported::Reported { api_url, transcript, cwd: cwd.to_string(), size });
+        }
+        sent
+    };
+
+    if !send(&session_id, Path::new(transcript), cwd, false) {
+        return Ok(());
+    }
+    let Some(dir) = notes.as_deref() else { return Ok(()) };
+    if background {
+        // The transcript can lag behind the hook: look once more (#396).
+        let mine = reported::read(dir, &session_id);
+        std::thread::sleep(reported::SETTLE);
+        // A note that changed means a later report already took over.
+        if mine.as_ref().is_some_and(|m| m.grew(&session_id)) && mine == reported::read(dir, &session_id) {
+            send(&session_id, Path::new(transcript), cwd, false);
+        }
+    }
+    for (id, r) in reported::incomplete(dir, api_url, &session_id) {
+        if !send(&id, &r.transcript, &r.cwd, true) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The telemetry of one session, read from its transcript now. None when nothing of it
+/// is readable: zeros would replace a good row. `over`: the session ended earlier, so its
+/// last line gives the end time instead of the server's clock.
+fn report_body(session_id: &str, transcript: &Path, cwd: &str, over: bool) -> Option<Value> {
     // Aggregation semantics: SUM the usage of every API response of the session
     // and its subagents, each counted once. `model` = last seen. The
     // resolver attributes hook overhead to the owning plugin (scans local configs).
     // Streamed line-by-line — transcripts reach hundreds of MB and the Stop hook
     // fires every turn, so the file is never slurped into memory (audit fix).
     let resolver = PluginResolver::load();
-    // Nothing readable of this session → no report: zeros would replace a good row.
-    let files = transcript_path.map(|tp| live_transcripts(&session_id, Path::new(tp)));
-    let Some(p) = files.and_then(|f| parse_session(&session_id, &f, &resolver)) else {
-        return Ok(());
-    };
-
+    let p = parse_session(session_id, &live_transcripts(session_id, transcript), &resolver)?;
     // Prefer the real git repo the session worked in over the launch cwd (#109).
-    let repo = resolve_repo(Some(&cwd), &p.cwd_counts, &p.touched_dir_counts);
-    let mcp = mcp_servers(Some(&cwd), &p.cwd_counts);
-    // Live report: no ended_at → the server stamps now() (current behavior).
-    let body = telemetry_body(&session_id, &repo, &p, None, &mcp);
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()?;
-    // Fire-and-forget: a failed POST must never surface to the user's session.
-    let _ = post_telemetry(&client, api_url, key, &body);
-    Ok(())
+    let repo = resolve_repo(Some(cwd), &p.cwd_counts, &p.touched_dir_counts);
+    let mcp = mcp_servers(Some(cwd), &p.cwd_counts);
+    let ended_at = p.last_ts.as_deref().filter(|_| over);
+    Some(telemetry_body(session_id, &repo, &p, ended_at, &mcp))
 }
 
 /// POST a telemetry body to `/v1/telemetry`. Returns Ok(true) on a 2xx.
