@@ -56,6 +56,12 @@ export function backfillCommand(method: Method, apiUrl: string): string {
   return method === "npm" ? `${NPX} backfill ${args}` : `tokenmoth backfill ${args}`;
 }
 
+// Says whether tracking works (#398). npx puts no `tokenmoth` on the PATH, so npm
+// users need the npx form.
+export function statusCommand(method: Method): string {
+  return method === "npm" ? `${NPX} status` : "tokenmoth status";
+}
+
 // For sessions an older CLI counted (#344). Setup comes first: it points the hooks
 // at the new version, else the old one keeps sending old estimates. npm commands
 // are the same on every OS.

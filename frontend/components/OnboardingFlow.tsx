@@ -7,7 +7,7 @@ import OsSelect from "@/components/OsSelect";
 import MethodSelect from "@/components/MethodSelect";
 import BackfillCommand from "@/components/BackfillCommand";
 import CopyIconButton from "@/components/CopyIconButton";
-import { detectOs, installSequence, methodNote, type Method, type Os } from "@/lib/install";
+import { detectOs, installSequence, methodNote, statusCommand, type Method, type Os } from "@/lib/install";
 import { publicEnv } from "@/lib/env.public";
 import { loginPath } from "@/lib/safeNext";
 
@@ -231,7 +231,7 @@ export default function OnboardingFlow() {
       {(phase === "ready" || phase === "received") && (
         <div className="border-t border-hair pt-5" aria-live="polite">
           <div className="text-[10px] uppercase tracking-label text-muted mb-3">
-            2 · finish a Claude Code session
+            2 · send Claude Code a message
           </div>
           {phase === "ready" ? (
             <>
@@ -242,9 +242,12 @@ export default function OnboardingFlow() {
               {waitedLong && (
                 <div className="mt-3 text-[11px] text-faint leading-relaxed max-w-md">
                   <p>
-                    Nothing yet? Make sure you ran the command <strong>inside a git repo</strong> and
-                    actually <strong>ended</strong> a Claude Code session (the hook fires on session
-                    end). It can take a moment after the session closes.
+                    Nothing yet? A report is sent after each reply from Claude and when the session
+                    ends, from any folder. Send Claude Code a message and give it a moment.
+                  </p>
+                  <p className="mt-2">
+                    Still nothing? This command says what is wrong:{" "}
+                    <code className="font-mono text-ink break-words">{statusCommand(method)}</code>
                   </p>
                   <Link
                     href="/"
