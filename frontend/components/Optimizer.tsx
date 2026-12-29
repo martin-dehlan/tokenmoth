@@ -23,7 +23,7 @@ export default function Optimizer({
   windowDays: number;
   avgBaselineTokens: number;
 }) {
-  const dead = mcpUsage
+  const uncalled = mcpUsage
     .filter((m) => m.sessionsCalled === 0)
     .sort((a, b) => b.sessionsLoaded - a.sessionsLoaded);
   const used = mcpUsage
@@ -32,11 +32,11 @@ export default function Optimizer({
   const rankedHooks = [...hooks].filter((h) => h.tokens > 0).sort((a, b) => b.tokens - a.tokens);
   const monthly = (tokens: number) => Math.round((tokens / Math.max(1, windowDays)) * 30);
 
-  const [showDead, setShowDead] = useState(false);
+  const [showUncalled, setShowUncalled] = useState(false);
   const [allUsed, setAllUsed] = useState(false);
   const [allHooks, setAllHooks] = useState(false);
 
-  const showMcp = dead.length > 0 || used.length > 0;
+  const showMcp = uncalled.length > 0 || used.length > 0;
   const showHooks = rankedHooks.length > 0;
   if (!showMcp && !showHooks) return null;
 
@@ -89,25 +89,25 @@ export default function Optimizer({
             </>
           )}
 
-          {dead.length > 0 && (
+          {uncalled.length > 0 && (
             <div className={used.length > 0 ? "mt-2.5" : ""}>
               <button
                 type="button"
-                onClick={() => setShowDead((v) => !v)}
+                onClick={() => setShowUncalled((v) => !v)}
                 className="text-left text-[11px] leading-relaxed"
               >
-                <span className="text-muted">{dead.length} never called</span>
+                <span className="text-muted">{uncalled.length} never called</span>
                 <span className="text-faint">
                   . By default, Claude Code loads tool definitions only when needed, so removing
                   these usually saves little.
                 </span>
                 <span className="ml-1.5 text-[10px] uppercase tracking-label text-muted hover:text-ink">
-                  {showDead ? "hide" : "show"}
+                  {showUncalled ? "hide" : "show"}
                 </span>
               </button>
-              {showDead && (
+              {showUncalled && (
                 <p className="mt-1.5 font-mono text-[11px] text-faint leading-relaxed break-words">
-                  {dead.map((d) => d.server).join(", ")}
+                  {uncalled.map((d) => d.server).join(", ")}
                 </p>
               )}
             </div>

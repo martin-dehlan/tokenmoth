@@ -182,9 +182,9 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
                   </>
                 ) : (
                   <>
-                    Per-server token cost isn&apos;t separately measurable: MCP tool schemas are
-                    injected into the request, not the transcript. That cost is already counted in
-                    this session&apos;s totals above.
+                    Per-server token cost isn&apos;t separately measurable. By default, Claude Code
+                    loads a server&apos;s tool definitions only when needed; whatever was loaded is
+                    already counted in this session&apos;s totals above.
                   </>
                 )}
               </p>
