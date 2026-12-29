@@ -725,6 +725,9 @@ fn tokenmoth_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<(PathBuf
 
 fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     let path = settings_path(local)?;
+    if let Some(dir) = reported::dir().filter(|_| !local) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     if !path.exists() {
         println!("no settings file at {} — nothing to remove", path.display());
         return Ok(());
@@ -748,9 +751,6 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     }
     if !local {
         limits::forget_and_say()?;
-        if let Some(dir) = reported::dir() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
     if let Some(cred) = credentials_path() {
         if cred.exists() {

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{api, next};
+use common::{api, api_answering, next};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -153,6 +153,11 @@ fn the_installed_hook_does_not_wait_for_the_background_report() {
     let took = start.elapsed();
     assert!(took < Duration::from_millis(2500), "{took:?}");
     assert_eq!(sent(&rx), ("a".into(), 10, None));
+    // Its last write, so that it does not outlive the test.
+    while !home.note("a").exists() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(2500));
 }
 
 #[test]
@@ -226,4 +231,48 @@ fn notes_hold_no_key_and_go_when_the_session_is_over() {
     assert!(!home.note("old").exists());
     assert!(!home.note("gone").exists());
     assert!(home.note("b").exists());
+}
+
+#[test]
+fn a_refused_session_is_dropped_and_a_failure_keeps_the_rest_for_later() {
+    let home = Home::new("status");
+    let (sessions, b) = (["a1", "a2"], home.transcript("b"));
+    respond(&b, "m1", 1);
+    for (status, requests, notes_left) in [(429, 1, 2), (500, 1, 2), (401, 1, 2), (400, 2, 0)] {
+        let (url, rx) = api_answering(move |request| {
+            let recovered = request.contains("\"session_id\":\"a") && request.contains("ended_at");
+            if recovered {
+                status
+            } else {
+                202
+            }
+        });
+        for session in sessions {
+            let _ = std::fs::remove_file(home.transcript(session));
+            respond(&home.transcript(session), "m1", 10);
+            home.foreground(session, &url);
+            respond(&home.transcript(session), "m2", 5);
+            last_written(&home.transcript(session), MINUTES);
+            next(&rx);
+        }
+        home.background("b", &url);
+        assert_eq!(sent(&rx).0, "b");
+        assert_eq!(rx.try_iter().count(), requests, "{status}");
+        let left = sessions.iter().filter(|s| home.note(s).exists()).count();
+        assert_eq!(left, notes_left, "{status}");
+    }
+}
+
+#[test]
+fn uninstall_removes_the_notes_even_without_a_hook() {
+    let home = Home::new("uninstall");
+    let (url, _rx) = api(|| {});
+    respond(&home.transcript("a"), "m1", 1);
+    home.foreground("a", &url);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tokenmoth"));
+    c.arg("uninstall")
+        .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0);
+    assert!(c.output().unwrap().status.success());
+    assert!(!home.0.join(".tokenmoth/sessions").exists());
 }

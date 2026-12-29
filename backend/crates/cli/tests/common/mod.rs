@@ -7,6 +7,14 @@ use std::time::Duration;
 /// Answers 202 to everything and passes on "METHOD path body". `during` runs while the
 /// client waits for the answer.
 pub fn api(during: impl Fn() + Send + 'static) -> (String, Receiver<String>) {
+    api_answering(move |_| {
+        during();
+        202
+    })
+}
+
+/// Like `api`, with the status `answer` picks for "METHOD path body".
+pub fn api_answering(answer: impl Fn(&str) -> u16 + Send + 'static) -> (String, Receiver<String>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (tx, rx) = channel();
@@ -29,11 +37,12 @@ pub fn api(during: impl Fn() + Send + 'static) -> (String, Receiver<String>) {
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
             let line = first.trim().trim_end_matches(" HTTP/1.1");
-            let _ = tx.send(format!("{line} {}", String::from_utf8(body).unwrap()));
-            during();
+            let request = format!("{line} {}", String::from_utf8(body).unwrap());
+            let _ = tx.send(request.clone());
+            let status = answer(&request);
             let _ = write!(
                 reader.get_mut(),
-                "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                "HTTP/1.1 {status} Made up\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             );
         }
     });
