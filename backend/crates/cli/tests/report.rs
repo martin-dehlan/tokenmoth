@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 struct Home(PathBuf);
@@ -154,7 +156,9 @@ fn the_installed_hook_does_not_wait_for_the_background_report() {
     assert!(took < Duration::from_millis(2500), "{took:?}");
     assert_eq!(sent(&rx), ("a".into(), 10, None));
     // Its last write, so that it does not outlive the test.
-    while !home.note("a").exists() && start.elapsed() < Duration::from_secs(20) {
+    let stored =
+        || std::fs::read_to_string(home.note("a")).is_ok_and(|n| !n.contains("\"size\":0"));
+    while !stored() && start.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(50));
     }
     std::thread::sleep(Duration::from_millis(2500));
@@ -275,4 +279,124 @@ fn uninstall_removes_the_notes_even_without_a_hook() {
         .env("USERPROFILE", &home.0);
     assert!(c.output().unwrap().status.success());
     assert!(!home.0.join(".tokenmoth/sessions").exists());
+}
+
+#[test]
+fn a_session_that_ended_offline_is_sent_by_a_later_one() {
+    let home = Home::new("offline");
+    let a = home.transcript("a");
+    respond(&a, "m1", 10);
+    respond(&home.transcript("b"), "m1", 1);
+    let down = Arc::new(AtomicBool::new(true));
+    let is_down = down.clone();
+    let (url, rx) = api_answering(move |_| if is_down.load(SeqCst) { 503 } else { 202 });
+    for run in 1..=2 {
+        home.background("a", &url);
+        assert_eq!(sent(&rx), ("a".into(), 10, None));
+        assert!(
+            rx.try_recv().is_err(),
+            "run {run}: one request, no retry loop"
+        );
+    }
+    last_written(&a, MINUTES);
+    home.background("b", &url);
+    assert_eq!(sent(&rx).0, "b");
+    assert!(rx.try_recv().is_err(), "b failed, so a waits");
+
+    down.store(false, SeqCst);
+    home.background("b", &url);
+    assert_eq!(sent(&rx).0, "b");
+    let ended = Some("2026-12-01T10:00:00.000Z".to_string());
+    assert_eq!(sent(&rx), ("a".into(), 10, ended));
+    home.background("b", &url);
+    assert_eq!(sent(&rx).0, "b");
+    assert!(rx.try_recv().is_err(), "a was sent once");
+}
+
+/// The computer can go off in the middle of a request.
+#[test]
+fn a_session_is_noted_before_its_first_request() {
+    let home = Home::new("before");
+    respond(&home.transcript("a"), "m1", 10);
+    let note = home.note("a");
+    let (url, rx) = api_answering(move |_| if note.exists() { 202 } else { 500 });
+    home.foreground("a", &url);
+    next(&rx);
+    let note: Value =
+        serde_json::from_str(&std::fs::read_to_string(home.note("a")).unwrap()).unwrap();
+    assert_ne!(
+        note["size"], 0,
+        "stored, so the note existed during the request"
+    );
+}
+
+#[test]
+fn a_summary_the_api_refuses_leaves_no_note() {
+    let home = Home::new("refused");
+    respond(&home.transcript("a"), "m1", 10);
+    let (url, _rx) = api_answering(|_| 400);
+    home.foreground("a", &url);
+    assert!(!home.note("a").exists());
+}
+
+#[test]
+fn a_revoked_key_leaves_the_session_to_backfill_with_the_new_one() {
+    let home = Home::new("revoked");
+    let kept = home.0.join(".claude/projects/app/a.jsonl");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    respond(&kept, "m1", 10);
+    std::fs::copy(&kept, home.transcript("a")).unwrap();
+    last_written(&home.transcript("a"), MINUTES);
+    respond(&home.transcript("b"), "m1", 1);
+    let revoked = Arc::new(AtomicBool::new(true));
+    let is_revoked = revoked.clone();
+    let (url, rx) = api_answering(move |_| if is_revoked.load(SeqCst) { 401 } else { 202 });
+    home.foreground("a", &url);
+    assert_eq!(sent(&rx).0, "a");
+    revoked.store(false, SeqCst);
+
+    let cli = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tokenmoth"));
+        c.args(args)
+            .args(["--api-url", &url])
+            .env("HOME", &home.0)
+            .env("USERPROFILE", &home.0)
+            .env_remove("TOKENMOTH_API_KEY")
+            .env_remove("CLAUDE_CONFIG_DIR");
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let out = cli(&["setup", "--key", "tm_test"]);
+    assert!(!out.contains("another API key"), "the same key: {out}");
+    let out = cli(&["setup", "--key", "tm_new"]);
+    assert!(out.contains("1 session(s) are not fully sent"), "{out}");
+    home.background_as("b", &url, "tm_new");
+    assert_eq!(sent(&rx).0, "b");
+    assert!(
+        rx.try_recv().is_err(),
+        "the new key can belong to another account"
+    );
+
+    cli(&["backfill", "--yes"]);
+    assert_eq!(sent(&rx).0, "a");
+    let out = cli(&["setup", "--key", "tm_new"]);
+    assert!(!out.contains("another API key"), "{out}");
+}
+
+/// A failed uninstall leaves the hook, which still needs its notes.
+#[test]
+fn a_failed_uninstall_keeps_the_notes() {
+    let home = Home::new("broken");
+    let (url, _rx) = api(|| {});
+    respond(&home.transcript("a"), "m1", 1);
+    home.foreground("a", &url);
+    std::fs::create_dir_all(home.0.join(".claude")).unwrap();
+    std::fs::write(home.0.join(".claude/settings.json"), "{ broken").unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_tokenmoth"));
+    c.arg("uninstall")
+        .env("HOME", &home.0)
+        .env("USERPROFILE", &home.0);
+    assert!(!c.output().unwrap().status.success());
+    assert!(home.note("a").exists());
 }

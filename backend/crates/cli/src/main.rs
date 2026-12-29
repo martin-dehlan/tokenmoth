@@ -424,6 +424,12 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
     }
 
     println!("✓ API key {} saved to {} (mode 0600)", key_hint(key), cred.display());
+    // Never sent by themselves: the other key can belong to another account.
+    let waiting = reported::dir().map_or(0, |d| reported::waiting_for_another_key(&d, api_url, key));
+    if waiting > 0 {
+        println!("⚠ {waiting} session(s) are not fully sent, because their report used another API key.");
+        println!("  To send your sessions with this key: tokenmoth backfill --api-url {api_url}");
+    }
     if outcome.changed {
         println!("✓ tokenmoth hooks installed ({}) → {}", EVENTS.join(" + "), path.display());
     } else {
@@ -725,6 +731,8 @@ fn tokenmoth_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<(PathBuf
 
 fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     let path = settings_path(local)?;
+    // Read first: when this fails, the hook stays and still needs its notes.
+    let mut root = load_settings(&path)?;
     if let Some(dir) = reported::dir().filter(|_| !local) {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -732,7 +740,6 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
         println!("no settings file at {} — nothing to remove", path.display());
         return Ok(());
     }
-    let mut root = load_settings(&path)?;
     let removed = uninstall_hook(&mut root);
     let status_line = !local && limits::restore_status_line(&mut root)?;
     if removed == 0 && !status_line {
@@ -969,17 +976,28 @@ fn process_report(key: &str, api_url: &str, buf: &str, background: bool) -> anyh
     let send = |id: &str, transcript: &Path, cwd: &str, over: bool| {
         let size = reported::size(id, transcript);
         let Some(body) = report_body(id, transcript, cwd, over) else { return Sent::Nothing };
+        let note = |size| reported::Reported {
+            api_url: api_url.to_string(),
+            account: account.clone(),
+            transcript: transcript.to_path_buf(),
+            cwd: cwd.to_string(),
+            size,
+        };
+        // Noted before the request, so that a report that fails or is cut off leaves a
+        // trace: a later one sends the session again (#397).
+        let new = notes.as_deref().filter(|dir| {
+            !reported::read(dir, id).is_some_and(|n| n.api_url == api_url && n.account == account)
+        });
+        if let Some(dir) = new {
+            reported::write(dir, id, &note(0));
+        }
         // Fire-and-forget: a failed POST must never surface to the user's session.
         let sent = post_telemetry(&client, api_url, key, &body);
-        if let (Sent::Stored, Some(dir)) = (&sent, notes.as_deref()) {
-            let note = reported::Reported {
-                api_url: api_url.to_string(),
-                account: account.clone(),
-                transcript: transcript.to_path_buf(),
-                cwd: cwd.to_string(),
-                size,
-            };
-            reported::write(dir, id, &note);
+        match (&sent, notes.as_deref(), new) {
+            (Sent::Stored, Some(dir), _) => reported::write(dir, id, &note(size)),
+            // Trying again would end the same way.
+            (Sent::Refused, _, Some(dir)) => reported::forget(dir, id),
+            _ => {}
         }
         sent
     };
@@ -1004,7 +1022,6 @@ fn process_report(key: &str, api_url: &str, buf: &str, background: bool) -> anyh
     for (id, r) in reported::incomplete(dir, api_url, &account, &session_id) {
         match send(&id, &r.transcript, &r.cwd, true) {
             Sent::Stored => {}
-            // Trying again would end the same way.
             Sent::Nothing | Sent::Refused => reported::forget(dir, &id),
             Sent::Failed => break,
         }
@@ -1347,6 +1364,9 @@ fn cmd_backfill(
         match post_with_retry(&client, api_url, &key, &s.body) {
             Some(counting) => {
                 sent += 1;
+                if let (Some(dir), Some(id)) = (reported::dir(), s.body["session_id"].as_str()) {
+                    reported::forget_another_key(&dir, id, api_url, &key);
+                }
                 api_is_current &= counting >= COUNTING_VERSION;
             }
             None => failed += 1,

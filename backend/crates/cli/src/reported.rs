@@ -1,9 +1,11 @@
-//! What this machine reported, one small file per session in `~/.tokenmoth/sessions` (#396).
+//! What this machine reported, one small file per session in `~/.tokenmoth/sessions` (#396,
+//! #397).
 //!
 //! Claude Code writes the transcript asynchronously, so a hook can run before the last
 //! response of the turn is in the file. Each report notes how much of the transcript it
-//! saw; when the file has grown since, the session is sent again. The API replaces a
-//! session's row, so nothing is counted twice.
+//! saw; when the file has grown since, the session is sent again. A report that did not
+//! get through saw nothing (size 0). The API replaces a session's row, so nothing is
+//! counted twice.
 //!
 //! PRIVACY: the files hold local paths and stay on this machine.
 
@@ -28,7 +30,8 @@ pub struct Reported {
     pub account: String,
     pub transcript: PathBuf,
     pub cwd: String,
-    /// `size` of the transcript files when they were read for the report.
+    /// `size` of the transcript files when they were read for the report. 0 until the API
+    /// has stored one.
     pub size: u64,
 }
 
@@ -71,7 +74,7 @@ pub fn read(dir: &Path, session_id: &str) -> Option<Reported> {
     serde_json::from_str(&std::fs::read_to_string(file(dir, session_id)?).ok()?).ok()
 }
 
-/// Best effort: without the note the session is only not checked again.
+/// Best effort: without the note no later report looks at the session.
 pub fn write(dir: &Path, session_id: &str, reported: &Reported) {
     if let (Some(path), Ok(text)) = (file(dir, session_id), serde_json::to_string(reported)) {
         let _ = atomic_write(&path, &text, Some(0o600));
@@ -84,9 +87,29 @@ pub fn forget(dir: &Path, session_id: &str) {
     }
 }
 
-/// Sessions of this server and account that ended with lines no report has seen. Drops the
-/// notes of sessions that are over or whose transcript is gone.
+/// Sessions of this server and account that ended with lines the API does not have.
 pub fn incomplete(dir: &Path, api_url: &str, account: &str, own: &str) -> Vec<(String, Reported)> {
+    let mut found = unfinished(dir, own);
+    found.retain(|(_, r)| r.api_url == api_url && r.account == account);
+    found
+}
+
+/// How many sessions of this server wait for a key other than `key`.
+pub fn waiting_for_another_key(dir: &Path, api_url: &str, key: &str) -> usize {
+    let account = account(key);
+    unfinished(dir, "").iter().filter(|(_, r)| r.api_url == api_url && r.account != account).count()
+}
+
+/// `backfill` sent the session with `key`, so it no longer waits for another one.
+pub fn forget_another_key(dir: &Path, session_id: &str, api_url: &str, key: &str) {
+    if read(dir, session_id).is_some_and(|r| r.api_url == api_url && r.account != account(key)) {
+        forget(dir, session_id);
+    }
+}
+
+/// Every session that ended with lines the API does not have. Drops the notes of sessions
+/// that are over or whose transcript is gone.
+fn unfinished(dir: &Path, own: &str) -> Vec<(String, Reported)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
@@ -106,7 +129,7 @@ pub fn incomplete(dir: &Path, api_url: &str, account: &str, own: &str) -> Vec<(S
         let quiet = SystemTime::now()
             .duration_since(written)
             .unwrap_or_default();
-        if quiet < QUIET || reported.api_url != api_url || reported.account != account {
+        if quiet < QUIET {
             continue;
         }
         if reported.grew(id) {
