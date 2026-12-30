@@ -96,6 +96,10 @@ the note; any other failure keeps it and ends the run. A note waits for the key 
 with, because another key can belong to another account: `setup` then names `backfill`, which
 sends with the new key and includes waiting sessions older than its cutoff.
 
+`~/.tokenmoth/last-report.json` holds the time of the last stored report for `tokenmoth status`
+(#398). `status` runs the program and asks the server of the hook in the user's own settings.
+A project's settings can come with a cloned repo, so they are used only with `--local`.
+
 ## Finding 6 — Stack verdict 🟢
 
 - **Rust / Axum / Tokio / SQLx / Postgres** ingestion: approved (cheap, predictable

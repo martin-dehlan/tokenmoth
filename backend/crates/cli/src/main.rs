@@ -14,10 +14,12 @@
 //!     derives the git repo name, and POSTs the aggregate. With `--detach` it
 //!     re-spawns itself in the background and returns instantly so SessionEnd
 //!     never blocks (audit finding 2).
+//!   * `tokenmoth status`              — says whether tracking works (status.rs).
 //!   * `tokenmoth limits on|off`       — opt-in: the weekly limit per repo (limits.rs).
 
 mod limits;
 mod reported;
+mod status;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
@@ -58,6 +60,12 @@ enum Cmd {
     },
     /// Remove tokenmoth's SessionEnd hook (leaves all other settings untouched).
     Uninstall {
+        #[arg(long)]
+        local: bool,
+    },
+    /// Say whether tracking works, and what to do when it does not. Changes nothing.
+    Status {
+        /// Check the hook in ./.claude/settings.json instead of ~/.claude.
         #[arg(long)]
         local: bool,
     },
@@ -203,6 +211,7 @@ fn main() {
     let r = match &cli.cmd {
         Cmd::Setup { key, api_url, local } => cmd_setup(key.as_deref(), api_url, *local),
         Cmd::Uninstall { local } => cmd_uninstall(*local),
+        Cmd::Status { local } => status::cmd_status(*local),
         Cmd::Report { key, api_url, detach, dry_run } => {
             if *dry_run {
                 cmd_report_dry_run()
@@ -244,7 +253,7 @@ fn settings_path(local: bool) -> anyhow::Result<PathBuf> {
     }
 }
 
-fn load_settings(path: &PathBuf) -> anyhow::Result<Value> {
+fn load_settings(path: &Path) -> anyhow::Result<Value> {
     if path.exists() {
         serde_json::from_str(&std::fs::read_to_string(path)?)
             .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", path.display()))
@@ -425,7 +434,7 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
 
     println!("✓ API key {} saved to {} (mode 0600)", key_hint(key), cred.display());
     // Never sent by themselves: the other key can belong to another account.
-    let waiting = reported::dir().map_or(0, |d| reported::waiting_for_another_key(&d, api_url, key));
+    let waiting = reported::dir().map_or(0, |d| reported::count_waiting(&d, api_url, key).1);
     if waiting > 0 {
         println!("⚠ {waiting} session(s) are not fully sent, because their report used another API key.");
         println!("  To send your sessions with this key: tokenmoth backfill --api-url {api_url}");
@@ -629,17 +638,20 @@ fn apply_setup(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<Set
             previous_bins.push(b);
         }
     }
-    let removed_inline_key =
-        old_commands.iter().any(|c| {
-            c.split_whitespace().map(|w| w.trim_matches(|q| q == '\'' || q == '"')).any(|w| {
-                w == "--key" || w.starts_with("--key=")
-            })
-        });
+    let removed_inline_key = old_commands.iter().any(|c| has_inline_key(c));
 
     let before = root.clone();
     uninstall_hook(root);
     install_hook(root, &command)?;
     Ok(SetupOutcome { changed: *root != before, previous_bins, removed_inline_key })
+}
+
+/// The format before the credentials file: the key is an argument of the hook command.
+fn has_inline_key(command: &str) -> bool {
+    command
+        .split_whitespace()
+        .map(|w| w.trim_matches(['\'', '"']))
+        .any(|w| w == "--key" || w.starts_with("--key="))
 }
 
 /// The commands of every tokenmoth hook under our events.
@@ -735,6 +747,7 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     let mut root = load_settings(&path)?;
     if let Some(dir) = reported::dir().filter(|_| !local) {
         let _ = std::fs::remove_dir_all(dir);
+        reported::forget_success();
     }
     if !path.exists() {
         println!("no settings file at {} — nothing to remove", path.display());
@@ -999,7 +1012,10 @@ fn process_report(key: &str, api_url: &str, buf: &str, background: bool) -> anyh
         // Fire-and-forget: a failed POST must never surface to the user's session.
         let sent = post_telemetry(&client, api_url, key, &body);
         match (&sent, notes.as_deref(), new) {
-            (Sent::Stored, Some(dir), _) => reported::write(dir, id, &note(size)),
+            (Sent::Stored, Some(dir), _) => {
+                reported::write(dir, id, &note(size));
+                reported::write_success(api_url, key);
+            }
             // Trying again would end the same way.
             (Sent::Refused, _, Some(dir)) => reported::forget(dir, id),
             _ => {}

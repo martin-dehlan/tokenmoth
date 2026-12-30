@@ -40,9 +40,11 @@ pub fn api_answering(answer: impl Fn(&str) -> u16 + Send + 'static) -> (String, 
             let request = format!("{line} {}", String::from_utf8(body).unwrap());
             let _ = tx.send(request.clone());
             let status = answer(&request);
+            let json = if line.starts_with("GET ") { "[]" } else { "" };
             let _ = write!(
                 reader.get_mut(),
-                "HTTP/1.1 {status} Made up\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                "HTTP/1.1 {status} Made up\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                json.len()
             );
         }
     });
