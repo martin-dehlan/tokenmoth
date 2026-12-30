@@ -267,8 +267,14 @@ seen as `true` proves nothing (wrong hash or project).
 ### CLI release
 
 1. Bump `backend/crates/cli/Cargo.toml` (and with it `backend/Cargo.lock`) and
-   `npm/package.json` to the new version, then merge to `main`.
-2. Tag and dispatch:
+   `npm/package.json` to the new version, add the version to `CHANGELOG.md`, then merge to
+   `main`. Before that, check the build on Linux and on a Mac. It installs the packed npm
+   files into a temporary home folder and talks only to a stand-in server on the same machine:
+   ```sh
+   (cd backend && cargo build --release --locked -p tokenmoth-cli)
+   node scripts/check_cli_install.mjs backend/target/release/tokenmoth
+   ```
+2. Tag and dispatch. This also publishes npm (step 3):
    ```sh
    git tag cli-vX.Y.Z && git push origin cli-vX.Y.Z
    gh workflow run release.yml --ref main -f tag=cli-vX.Y.Z
@@ -278,7 +284,12 @@ seen as `true` proves nothing (wrong hash or project).
    `PUBLISH_NPM=true`. That step needs the secret `NPM_TOKEN`, a granular token with
    write access to `tokenmoth`. An `E404` on `PUT registry.npmjs.org/tokenmoth`
    means the token has expired.
-4. Check: `npx -y tokenmoth@latest --version`.
+4. Replace the generated release notes with the version's part of the changelog:
+   ```sh
+   awk '/^## /{p=index($0,"[X.Y.Z]")>0; next} p' CHANGELOG.md > notes.md
+   gh release edit cli-vX.Y.Z --notes-file notes.md
+   ```
+5. Check: `npx -y tokenmoth@latest --version`, then `npx -y tokenmoth@latest status`.
 
 ## Moving to new accounts
 
