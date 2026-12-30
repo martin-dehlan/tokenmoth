@@ -1,14 +1,16 @@
 //! `tokenmoth status` (#398): says whether tracking works, and what to do when not.
 //!
 //! Changes nothing and sends no usage. The only request asks the server of the installed
-//! hook whether it accepts the key.
+//! hook whether it accepts the key. Without a hook the server is unknown, so the key goes
+//! nowhere.
 
 use crate::{
-    binary_version, credentials_path, hook_binary, key_hint, load_settings, pick_key, reported,
-    settings_path, tokenmoth_hook_commands, version_older, DEFAULT_API, EVENTS,
+    binary_version, credentials_path, has_inline_key, hook_binary, key_hint, load_settings,
+    pick_key, reported, settings_path, shell_quote, tokenmoth_hook_commands, tokenmoth_on_path,
+    version_older, RepoGroup, DEFAULT_API, EVENTS,
 };
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -33,14 +35,25 @@ impl Report {
     }
 }
 
+/// What the installed hooks say.
+struct Hooks {
+    api_url: String,
+    /// They run a version that may keep no record of its reports (before #397).
+    outdated: bool,
+}
+
 pub fn cmd_status(local: bool) -> anyhow::Result<()> {
     println!("tokenmoth {VERSION}");
     let mut report = Report::default();
     let hooks = check_hooks(&mut report, local)?;
-    let api_url = hooks.iter().find_map(|c| hook_api_url(c)).unwrap_or_else(|| DEFAULT_API.to_string());
-    if let Some(key) = check_key(&mut report, &api_url, local) {
-        check_server(&mut report, &api_url, &key, local);
-        check_reports(&report, &api_url, &key);
+    let key = check_key(&mut report, hooks.as_ref().map(|h| h.api_url.as_str()), local);
+    match (&hooks, &key) {
+        (Some(hooks), Some(key)) => {
+            check_server(&mut report, hooks, key, local);
+            check_reports(&report, hooks, key);
+        }
+        (None, Some(_)) => println!("  key and server not checked: only the hook knows the server"),
+        _ => {}
     }
     match report.problems {
         0 => Ok(()),
@@ -56,61 +69,121 @@ fn cli(args: &str) -> String {
 }
 
 /// `setup` for the same server, so that following the advice does not move the hooks.
-fn setup(api_url: &str, local: bool) -> String {
-    let server = if api_url == DEFAULT_API { String::new() } else { format!(" --api-url {api_url}") };
-    cli(&format!("setup{}{server}", if local { " --local" } else { "" }))
+fn setup(api_url: Option<&str>, local: bool) -> String {
+    let local = if local { " --local" } else { "" };
+    match api_url {
+        Some(DEFAULT_API) => cli(&format!("setup{local}")),
+        Some(url) => cli(&format!("setup{local} --api-url {}", shell_quote(url))),
+        None => cli(&format!("setup{local}")) + "  (your own server: add --api-url <server>)",
+    }
+}
+
+/// The user settings Claude Code reads. `setup` always writes to ~/.claude (#406).
+fn claude_settings(local: bool) -> anyhow::Result<(PathBuf, bool)> {
+    let usual = settings_path(local)?;
+    let moved = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|d| !local && !d.is_empty())
+        .map(|d| Path::new(&d).join("settings.json"))
+        .filter(|p| *p != usual);
+    Ok(match moved {
+        Some(path) => (path, true),
+        None => (usual, false),
+    })
 }
 
 /// Only the settings that were asked for. A project's file can come with a cloned repo:
 /// its hook must not decide which program runs here and which server gets the key.
-fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Vec<String>> {
-    let path = settings_path(local)?;
+fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>> {
+    let (path, moved) = claude_settings(local)?;
     let shown = path.display();
+    let project = settings_path(true)?;
+    // Any of these files can turn hooks off. Reading them runs nothing.
+    for file in [&claude_settings(false)?.0, &project, &project.with_file_name("settings.local.json")] {
+        let off = load_settings(file).is_ok_and(|r| r["disableAllHooks"] == Value::Bool(true));
+        if off {
+            report.problem(
+                &format!("Claude Code runs no hooks here: \"disableAllHooks\" is on in {}", file.display()),
+                "remove that line",
+            );
+        }
+    }
     let root = match load_settings(&path) {
         Ok(root) => root,
         Err(e) => {
             report.problem(&e.to_string(), "correct the file; Claude Code cannot read it either");
-            return Ok(Vec::new());
+            return Ok(None);
         }
     };
     let commands = tokenmoth_hook_commands(&root);
-    let api_url = commands.iter().find_map(|c| hook_api_url(c)).unwrap_or_else(|| DEFAULT_API.to_string());
-    let fix = format!("run: {}", setup(&api_url, local));
     if commands.is_empty() {
-        let project = !local
-            && load_settings(&settings_path(true)?).is_ok_and(|r| !tokenmoth_hook_commands(&r).is_empty());
-        if project {
-            let there = format!("this project has its own hook. Check it with: {}", cli("status --local"));
-            report.problem(&format!("no hook in {shown}"), &there);
+        let what = format!("no hook in {shown}");
+        if moved {
+            let usual = settings_path(false)?;
+            let fix = format!(
+                "CLAUDE_CONFIG_DIR is set, but setup writes to {0}. Run setup, then copy \"hooks\" from {0}",
+                usual.display()
+            );
+            report.problem(&what, &fix);
         } else {
-            report.problem(&format!("no hook in {shown}"), &fix);
+            report.problem(&what, &format!("run: {}", setup(None, local)));
         }
-        return Ok(commands);
+        if !local {
+            describe_project_hook(&project);
+        }
+        return Ok(None);
     }
-    if root.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
-        report.problem(&format!("Claude Code runs no hooks: \"disableAllHooks\" is on in {shown}"), "remove that line");
-    }
+    // A hook without `--api-url` reports to the default server.
+    let api_url = commands.iter().find_map(|c| hook_api_url(c)).unwrap_or_else(|| DEFAULT_API.to_string());
+    let fix = format!("run: {}", setup(Some(&api_url), local));
     let missing: Vec<&str> = EVENTS.into_iter().filter(|ev| !has_hook(&root, ev)).collect();
     if missing.is_empty() {
         report.ok(&format!("hooks installed ({}) in {shown}", EVENTS.join(" + ")));
     } else {
         report.problem(&format!("the {} hook is missing in {shown}", missing.join(" + ")), &fix);
     }
+    if commands.iter().any(|c| has_inline_key(c)) {
+        report.problem("the hooks use an API key of their own, written in the settings file", &fix);
+    }
 
     let mut binaries: Vec<String> = commands.iter().filter_map(|c| hook_binary(c)).collect();
+    binaries.sort();
     binaries.dedup();
+    let mut outdated = false;
     for bin in binaries {
-        let me = std::env::current_exe().is_ok_and(|exe| exe == Path::new(&bin));
-        let version = if me { Some(VERSION.to_string()) } else { binary_version(Path::new(&bin)) };
-        match version {
+        match hook_version(&bin) {
             None => report.problem(&format!("the hooks run {bin}, which does not start"), &fix),
             Some(v) if version_older(&v, VERSION) => {
-                report.note(&format!("the hooks run {bin}, an older version ({v})"), &fix)
+                outdated = true;
+                report.note(&format!("the hooks run {bin}, an older version ({v})"), &fix);
             }
             Some(v) => report.ok(&format!("the hooks run {bin} ({v})")),
         }
     }
-    Ok(commands)
+    Ok(Some(Hooks { api_url, outdated }))
+}
+
+/// Says what a project's hook would do, so that the user can tell whether it is theirs.
+fn describe_project_hook(project: &Path) {
+    let commands = load_settings(project).map(|r| tokenmoth_hook_commands(&r)).unwrap_or_default();
+    let Some(command) = commands.first() else { return };
+    let bin = hook_binary(command).unwrap_or_else(|| "an unknown program".to_string());
+    let server = hook_api_url(command).unwrap_or_else(|| DEFAULT_API.to_string());
+    println!("  this project has a hook of its own. It runs {bin} and reports to {server}");
+    println!("  only if you installed it yourself with `setup --local`, check it with: {}", cli("status --local"));
+}
+
+/// None when the program does not start.
+fn hook_version(bin: &str) -> Option<String> {
+    let me = std::env::current_exe().ok()?;
+    let mut path = PathBuf::from(bin);
+    if path.components().count() == 1 {
+        // Windows would also look beside this program, where the hook's shell does not.
+        path = tokenmoth_on_path(&me, &std::env::var_os("PATH")?).into_iter().next()?.0;
+    }
+    if path == me {
+        return Some(VERSION.to_string());
+    }
+    binary_version(&path)
 }
 
 fn has_hook(root: &Value, event: &str) -> bool {
@@ -133,71 +206,131 @@ fn hook_api_url(command: &str) -> Option<String> {
 }
 
 /// The key a report would use, in the same order: environment, then the saved one.
-fn check_key(report: &mut Report, api_url: &str, local: bool) -> Option<String> {
+fn check_key(report: &mut Report, api_url: Option<&str>, local: bool) -> Option<Key> {
     let env = std::env::var("TOKENMOTH_API_KEY").ok();
-    let file = credentials_path();
-    let saved = file.as_deref().and_then(|p| std::fs::read_to_string(p).ok());
-    let from = match (pick_key(None, env.as_deref(), None), file) {
-        (Some(_), _) => "TOKENMOTH_API_KEY".to_string(),
-        (None, Some(p)) => p.display().to_string(),
-        (None, None) => "nowhere".to_string(),
-    };
-    let key = pick_key(None, env.as_deref(), saved.as_deref());
-    match &key {
-        Some(k) => report.ok(&format!("API key {} from {from}", key_hint(k))),
-        None => report.problem(
+    if let Some(value) = pick_key(None, env.as_deref(), None) {
+        report.ok(&format!("API key {} from TOKENMOTH_API_KEY", key_hint(&value)));
+        return Some(Key { value, from_env: true });
+    }
+    let file = credentials_path()?;
+    let saved = std::fs::read_to_string(&file).ok();
+    let Some(value) = pick_key(None, None, saved.as_deref()) else {
+        report.problem(
             "no API key saved",
             &format!("create one in the dashboard under Settings, then run: {}", setup(api_url, local)),
-        ),
-    }
-    key
+        );
+        return None;
+    };
+    report.ok(&format!("API key {} from {}", key_hint(&value), file.display()));
+    Some(Key { value, from_env: false })
 }
 
-fn check_server(report: &mut Report, api_url: &str, key: &str, local: bool) {
-    // A read-only request that every key may make.
+struct Key {
+    value: String,
+    from_env: bool,
+}
+
+/// What the server says about the key.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Accepted,
+    Rejected,
+    TooMany,
+    /// A server error.
+    Broken(u16),
+    /// Something else answers there, or the address is none.
+    WrongServer,
+    NoAnswer,
+}
+
+/// A read-only request that every key may make. Follows no redirect and reads the body:
+/// the dashboard and other sites answer unknown paths with a page.
+fn ask(api_url: &str, key: &str) -> Answer {
     let url = format!("{}/v1/repo-groups", api_url.trim_end_matches('/'));
-    let answer = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .and_then(|c| c.get(url).bearer_auth(key).send());
-    match answer.map(|r| r.status()) {
-        Ok(s) if s.is_success() => report.ok(&format!("{api_url} accepts the key")),
-        Ok(s) if matches!(s.as_u16(), 401 | 403) => report.problem(
-            &format!("{api_url} does not accept the key; it may be revoked"),
-            &format!("create a new one in the dashboard under Settings, then run: {}", setup(api_url, local)),
-        ),
-        Ok(s) if s.as_u16() == 429 => {
-            report.note(&format!("{api_url} got too many requests"), "try again in a minute")
-        }
-        Ok(s) if s.is_server_error() => report.problem(
-            &format!("{api_url} has a problem ({})", s.as_u16()),
-            "try again later; sessions are kept and sent then",
-        ),
-        Ok(s) => report.problem(
-            &format!("{api_url} is no TokenMoth server ({})", s.as_u16()),
-            &format!("run setup with the right one: {}", cli("setup --api-url <server>")),
-        ),
-        Err(_) => report.problem(
-            &format!("no answer from {api_url}"),
-            "check your connection; sessions are kept and sent later",
-        ),
+    let send = |seconds| {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(seconds))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .and_then(|c| c.get(&url).bearer_auth(key).send())
+    };
+    let mut answer = send(10);
+    if answer.as_ref().is_err_and(|e| e.is_timeout()) {
+        println!("  waiting for {api_url}: a server that was idle can need a minute to start");
+        answer = send(60);
+    }
+    let response = match answer {
+        Ok(r) => r,
+        Err(e) if e.is_builder() => return Answer::WrongServer,
+        Err(_) => return Answer::NoAnswer,
+    };
+    match response.status().as_u16() {
+        200..=299 if response.json::<Vec<RepoGroup>>().is_ok() => Answer::Accepted,
+        401 | 403 => Answer::Rejected,
+        429 => Answer::TooMany,
+        s if s >= 500 => Answer::Broken(s),
+        _ => Answer::WrongServer,
     }
 }
 
-fn check_reports(report: &Report, api_url: &str, key: &str) {
-    match reported::last_success(api_url, key) {
-        Some(at) => report.ok(&format!("last report sent {}", ago(at))),
-        None => println!("  no report sent yet with this key: send Claude Code a message, then check again"),
+fn check_server(report: &mut Report, hooks: &Hooks, key: &Key, local: bool) {
+    let api_url = hooks.api_url.as_str();
+    // Older versions drop a report that fails.
+    let kept = if hooks.outdated { "" } else { "; sessions are kept and sent later" };
+    match ask(api_url, &key.value) {
+        Answer::Accepted => report.ok(&format!("{api_url} accepts the key")),
+        Answer::Rejected => {
+            // `setup` takes the variable before it asks.
+            let first = if key.from_env { "change or remove TOKENMOTH_API_KEY, " } else { "" };
+            report.problem(
+                &format!("{api_url} does not accept the key; it may be revoked"),
+                &format!(
+                    "create a new one in the dashboard under Settings, {first}then run: {}",
+                    setup(Some(api_url), local)
+                ),
+            )
+        }
+        Answer::TooMany => report.note(&format!("{api_url} got too many requests"), "try again in a minute"),
+        Answer::Broken(s) => {
+            report.problem(&format!("{api_url} has a problem ({s})"), &format!("try again later{kept}"))
+        }
+        Answer::WrongServer => report.problem(
+            &format!("{api_url} is no TokenMoth server"),
+            &format!(
+                "run setup with the address of the API: {}",
+                cli(&format!("setup{} --api-url <server>", if local { " --local" } else { "" }))
+            ),
+        ),
+        Answer::NoAnswer => {
+            report.problem(&format!("no answer from {api_url}"), &format!("check your connection{kept}"))
+        }
     }
-    let (own, other) = reported::dir().map_or((0, 0), |d| reported::count_waiting(&d, api_url, key));
+}
+
+fn check_reports(report: &Report, hooks: &Hooks, key: &Key) {
+    let api_url = hooks.api_url.as_str();
+    match reported::last_success(api_url, &key.value) {
+        Some(at) => report.ok(&format!("last report sent {}", ago(at))),
+        None => println!("  {}", no_report(hooks.outdated)),
+    }
+    let (own, other) = reported::dir().map_or((0, 0), |d| reported::count_waiting(&d, api_url, &key.value));
     if own > 0 {
         println!("  {own} session(s) wait to be sent; a later session sends them");
     }
     if other > 0 {
+        let backfill = cli(&format!("backfill --api-url {}", shell_quote(api_url)));
         report.note(
             &format!("{other} session(s) wait for another API key"),
-            &format!("to send your sessions with this key, run: {}", cli(&format!("backfill --api-url {api_url}"))),
+            &format!("to send your sessions with this key, run: {backfill}"),
         );
+    }
+}
+
+fn no_report(outdated: bool) -> &'static str {
+    if outdated {
+        "last report unknown: the older version does not record it. Run setup as shown above"
+    } else {
+        "no report sent yet with this key: send Claude Code a message, then check again"
     }
 }
 
@@ -224,6 +357,19 @@ mod tests {
         assert_eq!(url("'/my b/tokenmoth' report --api-url 'http://localhost:8080' --detach"), own);
         assert_eq!(url("tokenmoth report --api-url=http://localhost:8080"), own);
         assert_eq!(url("tokenmoth report --detach"), None);
+    }
+
+    #[test]
+    fn an_older_hook_is_not_said_to_have_sent_nothing() {
+        assert!(no_report(true).contains("unknown"));
+        assert!(no_report(false).contains("no report sent yet"));
+    }
+
+    #[test]
+    fn a_command_to_paste_quotes_the_server() {
+        assert!(setup(Some("http://x/$(id);y"), false).ends_with("--api-url 'http://x/$(id);y'"));
+        assert!(setup(Some(DEFAULT_API), true).ends_with("setup --local"));
+        assert!(setup(None, false).contains("--api-url <server>"));
     }
 
     #[test]

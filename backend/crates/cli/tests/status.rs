@@ -5,6 +5,7 @@ mod common;
 
 use common::{api, api_answering, next};
 use serde_json::{json, Value};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -26,6 +27,7 @@ impl Home {
             .env("USERPROFILE", &self.0)
             .env_remove("TOKENMOTH_API_KEY")
             .env_remove("TOKENMOTH_DETACHED")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdin(Stdio::null())
             .current_dir(self.0.join("project"));
         c
@@ -153,7 +155,7 @@ fn a_server_that_does_not_answer_is_no_key_problem() {
     assert_says(&text, &["no answer from http://127.0.0.1:1"]);
     for (status, says) in [
         (503, "has a problem (503)"),
-        (404, "is no TokenMoth server (404)"),
+        (404, "is no TokenMoth server"),
     ] {
         let (url, _rx) = api_answering(move |_| status);
         home.setup(&url);
@@ -211,8 +213,8 @@ fn a_projects_hook_gets_the_key_only_when_asked() {
     let (own, own_rx) = api(|| {});
     let (foreign, foreign_rx) = api(|| {});
     home.setup(&own);
-    let hook = json!([{ "hooks": [{ "type": "command",
-        "command": format!("{} report --api-url {foreign}", env!("CARGO_BIN_EXE_tokenmoth").replace('\\', "/")) }] }]);
+    let bin = env!("CARGO_BIN_EXE_tokenmoth").replace('\\', "/");
+    let hook = json!([{ "hooks": [{ "type": "command", "command": format!("{bin} report --api-url {foreign}") }] }]);
     let project = json!({ "hooks": { "Stop": hook, "SessionEnd": hook } });
     std::fs::write(
         home.0.join("project/.claude/settings.json"),
@@ -223,15 +225,155 @@ fn a_projects_hook_gets_the_key_only_when_asked() {
     next(&own_rx);
 
     std::fs::remove_file(home.settings()).unwrap();
-    // The key goes to no server here: the public one would be asked.
-    std::fs::remove_file(home.0.join(".tokenmoth/credentials")).unwrap();
     let (ok, text) = home.status(&[]);
     assert!(!ok);
-    assert_says(&text, &["this project has its own hook", "status --local"]);
+    let runs = format!("It runs {bin} and reports to {foreign}");
+    assert_says(
+        &text,
+        &[
+            "no hook in",
+            &runs,
+            "status --local",
+            "key and server not checked",
+        ],
+    );
     assert!(foreign_rx.try_recv().is_err());
 
-    std::fs::write(home.0.join(".tokenmoth/credentials"), KEY).unwrap();
     let (ok, text) = home.status(&["--local"]);
     assert!(ok, "{text}");
     next(&foreign_rx);
+}
+
+/// The saved key may belong to a self-hosted server, so it must not go to the public one.
+#[test]
+fn without_a_readable_hook_the_key_goes_nowhere() {
+    let home = Home::new("nowhere");
+    let (url, rx) = api(|| {});
+    home.setup(&url);
+    // Any request would go through this proxy.
+    let (proxy, proxy_rx) = api(|| {});
+    for settings in ["{ broken", "{}"] {
+        std::fs::write(home.settings(), settings).unwrap();
+        let mut c = home.command(&["status"]);
+        let out = c
+            .env("HTTPS_PROXY", &proxy)
+            .env("HTTP_PROXY", &proxy)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_says(
+            &String::from_utf8(out.stdout).unwrap(),
+            &["key and server not checked"],
+        );
+    }
+    assert!(rx.try_recv().is_err());
+    assert!(proxy_rx.try_recv().is_err());
+}
+
+/// The dashboard and other sites answer every path, if only with a page.
+#[test]
+fn a_web_page_does_not_accept_the_key() {
+    let home = Home::new("page");
+    let html = "HTTP/1.1 200 OK\r\ncontent-length: 6\r\nconnection: close\r\n\r\n<html>";
+    let login =
+        "HTTP/1.1 307 Found\r\nlocation: /login\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    for answer in [html, login] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        home.setup(&url);
+        let (ok, text) = home.status(&[]);
+        assert!(!ok);
+        assert_says(&text, &["is no TokenMoth server"]);
+    }
+    home.setup("localhost:8080");
+    assert_says(
+        &home.status(&[]).1,
+        &["localhost:8080 is no TokenMoth server"],
+    );
+}
+
+#[test]
+fn a_rejected_key_from_the_environment_names_the_variable() {
+    let home = Home::new("env");
+    let (url, _rx) = api_answering(|_| 401);
+    home.setup(&url);
+    let out = home
+        .command(&["status"])
+        .env("TOKENMOTH_API_KEY", KEY)
+        .output()
+        .unwrap();
+    assert_says(
+        &String::from_utf8(out.stdout).unwrap(),
+        &["change or remove TOKENMOTH_API_KEY"],
+    );
+}
+
+#[test]
+fn the_settings_claude_code_reads_are_checked() {
+    let home = Home::new("elsewhere");
+    let (url, _rx) = api(|| {});
+    home.setup(&url);
+    let run = || {
+        let out = home
+            .command(&["status"])
+            .env("CLAUDE_CONFIG_DIR", home.0.join("other"))
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (ok, text) = run();
+    assert!(!ok);
+    assert_says(&text, &["CLAUDE_CONFIG_DIR is set"]);
+    std::fs::create_dir_all(home.0.join("other")).unwrap();
+    std::fs::copy(home.settings(), home.0.join("other/settings.json")).unwrap();
+    let (ok, text) = run();
+    assert!(ok, "{text}");
+
+    let project = home.0.join("project/.claude/settings.local.json");
+    std::fs::write(project, r#"{ "disableAllHooks": true }"#).unwrap();
+    assert_says(
+        &home.status(&[]).1,
+        &["runs no hooks here", "settings.local.json"],
+    );
+}
+
+#[test]
+fn hooks_with_their_own_key_or_no_program_are_a_problem() {
+    let home = Home::new("oldform");
+    let (url, _rx) = api(|| {});
+    for (command, says) in [
+        (
+            format!(
+                "{} report --key {KEY} --api-url {url}",
+                env!("CARGO_BIN_EXE_tokenmoth")
+            ),
+            "an API key of their own",
+        ),
+        (
+            format!("tokenmoth report --api-url {url}"),
+            "tokenmoth, which does not start",
+        ),
+    ] {
+        home.setup(&url);
+        home.edit_settings(|s| {
+            for event in ["Stop", "SessionEnd"] {
+                s["hooks"][event][0]["hooks"][0]["command"] = json!(command);
+            }
+        });
+        let out = home
+            .command(&["status"])
+            .env("PATH", home.0.join("empty"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!out.status.success() && !text.contains(KEY), "{text}");
+        assert_says(&text, &[says]);
+    }
 }

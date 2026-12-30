@@ -253,7 +253,7 @@ fn settings_path(local: bool) -> anyhow::Result<PathBuf> {
     }
 }
 
-fn load_settings(path: &PathBuf) -> anyhow::Result<Value> {
+fn load_settings(path: &Path) -> anyhow::Result<Value> {
     if path.exists() {
         serde_json::from_str(&std::fs::read_to_string(path)?)
             .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", path.display()))
@@ -638,17 +638,20 @@ fn apply_setup(root: &mut Value, bin: &str, api_url: &str) -> anyhow::Result<Set
             previous_bins.push(b);
         }
     }
-    let removed_inline_key =
-        old_commands.iter().any(|c| {
-            c.split_whitespace().map(|w| w.trim_matches(|q| q == '\'' || q == '"')).any(|w| {
-                w == "--key" || w.starts_with("--key=")
-            })
-        });
+    let removed_inline_key = old_commands.iter().any(|c| has_inline_key(c));
 
     let before = root.clone();
     uninstall_hook(root);
     install_hook(root, &command)?;
     Ok(SetupOutcome { changed: *root != before, previous_bins, removed_inline_key })
+}
+
+/// The format before the credentials file: the key is an argument of the hook command.
+fn has_inline_key(command: &str) -> bool {
+    command
+        .split_whitespace()
+        .map(|w| w.trim_matches(['\'', '"']))
+        .any(|w| w == "--key" || w.starts_with("--key="))
 }
 
 /// The commands of every tokenmoth hook under our events.
