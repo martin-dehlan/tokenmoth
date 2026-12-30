@@ -248,8 +248,37 @@ fn settings_path(local: bool) -> anyhow::Result<PathBuf> {
     if local {
         Ok(PathBuf::from(".claude/settings.json"))
     } else {
-        let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
-        Ok(home.join(".claude/settings.json"))
+        Ok(claude_dir()?.join("settings.json"))
+    }
+}
+
+/// The folder Claude Code keeps its settings, transcripts and plugins in.
+fn claude_dir() -> anyhow::Result<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => default_claude_dir(),
+    }
+}
+
+fn default_claude_dir() -> anyhow::Result<PathBuf> {
+    let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
+    Ok(home.join(".claude"))
+}
+
+/// The tokenmoth hooks in ~/.claude/settings.json while CLAUDE_CONFIG_DIR names another
+/// folder: left by a setup before #406, or those of a second profile.
+fn hooks_in_default_dir() -> Vec<String> {
+    let (Ok(dir), Ok(usual)) = (claude_dir(), default_claude_dir()) else { return Vec::new() };
+    if same_path(&dir.to_string_lossy(), &usual.to_string_lossy()) {
+        return Vec::new();
+    }
+    load_settings(&usual.join("settings.json")).map(|r| tokenmoth_hook_commands(&r)).unwrap_or_default()
+}
+
+fn say_hooks_in_default_dir() {
+    if !hooks_in_default_dir().is_empty() {
+        println!("⚠ ~/.claude/settings.json has tokenmoth hooks too. Claude Code uses them only without CLAUDE_CONFIG_DIR, with the same API key.");
+        println!("  To remove them, unset CLAUDE_CONFIG_DIR and run: tokenmoth uninstall");
     }
 }
 
@@ -445,6 +474,9 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
         println!("✓ tokenmoth hooks already up to date in {}", path.display());
     }
     println!("  hooks run {bin} → {api_url}");
+    if !local {
+        say_hooks_in_default_dir();
+    }
     println!("  Stop → live per-turn updates · SessionEnd → final flush. Repo auto-detected.");
     for old in outcome.previous_bins.iter().filter(|b| **b != bin) {
         println!("⚠ replaced hooks that ran {old}; they now run {bin}");
@@ -745,12 +777,16 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     let path = settings_path(local)?;
     // Read first: when this fails, the hook stays and still needs its notes.
     let mut root = load_settings(&path)?;
-    if let Some(dir) = reported::dir().filter(|_| !local) {
+    // The hooks of another profile still need the notes.
+    if let Some(dir) = reported::dir().filter(|_| !local && hooks_in_default_dir().is_empty()) {
         let _ = std::fs::remove_dir_all(dir);
         reported::forget_success();
     }
     if !path.exists() {
         println!("no settings file at {} — nothing to remove", path.display());
+        if !local {
+            say_hooks_in_default_dir();
+        }
         return Ok(());
     }
     let removed = uninstall_hook(&mut root);
@@ -759,6 +795,7 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
         println!("no tokenmoth hook found in {}", path.display());
         if !local {
             limits::forget_and_say()?; // left over when the user replaced the status line
+            say_hooks_in_default_dir();
         }
         return Ok(());
     }
@@ -771,6 +808,7 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     }
     if !local {
         limits::forget_and_say()?;
+        say_hooks_in_default_dir();
     }
     if let Some(cred) = credentials_path() {
         if cred.exists() {
@@ -876,11 +914,7 @@ fn cmd_report(key: Option<&str>, api_url: &str, detach: bool) -> anyhow::Result<
 /// session would send, without sending it. The verifiable trust story for
 /// skeptics — no key, no stdin, no network call on this path.
 fn cmd_report_dry_run() -> anyhow::Result<()> {
-    let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
-    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"))
-        .join("projects");
+    let base = claude_dir()?.join("projects");
     let mut transcripts = Vec::new();
     collect_jsonl(&base, &mut transcripts);
     transcripts.retain(|p| is_session_file(p));
@@ -1305,11 +1339,7 @@ fn cmd_backfill(
             "no API key — run `tokenmoth setup` first, set TOKENMOTH_API_KEY, or pass --key"
         ),
     };
-    let home = user_home().ok_or_else(|| anyhow::anyhow!("could not resolve home dir"))?;
-    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"))
-        .join("projects");
+    let base = claude_dir()?.join("projects");
 
     // Effective cutoff: an explicit --since always wins; otherwise re-use the
     // saved cutoff from the last successful backfill (per api_url) so a re-run
@@ -2353,11 +2383,7 @@ impl PluginResolver {
     /// an empty resolver (→ today's labels) if the dir is absent or unreadable.
     fn load() -> Self {
         let mut r = Self::default();
-        let Some(home) = user_home() else { return r };
-        let base = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".claude"))
-            .join("plugins/cache");
+        let Ok(base) = claude_dir().map(|d| d.join("plugins/cache")) else { return r };
         for mp in read_subdirs(&base) {
             for plugin_dir in read_subdirs(&mp) {
                 let Some(plugin) = plugin_dir.file_name().and_then(|s| s.to_str()) else {

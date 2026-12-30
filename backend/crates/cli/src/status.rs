@@ -5,7 +5,7 @@
 //! nowhere.
 
 use crate::{
-    binary_version, credentials_path, has_inline_key, hook_binary, key_hint, load_settings,
+    binary_version, credentials_path, has_inline_key, hook_binary, hooks_in_default_dir, key_hint, load_settings,
     pick_key, reported, settings_path, shell_quote, tokenmoth_hook_commands, tokenmoth_on_path,
     version_older, RepoGroup, DEFAULT_API, EVENTS,
 };
@@ -45,8 +45,6 @@ fn clean(text: &str) -> String {
 /// What the installed hooks say.
 struct Hooks {
     api_url: String,
-    /// What to do after `setup`, when it writes to another file than Claude Code reads.
-    then: String,
     /// They run a version that may keep no record of its reports (before #397).
     outdated: bool,
 }
@@ -91,35 +89,16 @@ fn setup_for_another_server(local: bool) -> String {
     cli(&format!("setup{} --api-url <server>", if local { " --local" } else { "" }))
 }
 
-/// The user settings Claude Code reads. `setup` always writes to ~/.claude (#406).
-fn claude_settings(local: bool) -> anyhow::Result<(PathBuf, bool)> {
-    let usual = settings_path(local)?;
-    let moved = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|d| !local && !d.is_empty())
-        .map(|d| Path::new(&d).join("settings.json"))
-        .filter(|p| *p != usual);
-    Ok(match moved {
-        Some(path) => (path, true),
-        None => (usual, false),
-    })
-}
-
 /// Only the settings that were asked for. A project's file can come with a cloned repo:
 /// its hook must not decide which program runs here and which server gets the key.
 fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>> {
-    let (path, moved) = claude_settings(local)?;
+    let path = settings_path(local)?;
     let shown = path.display();
-    let usual = settings_path(local)?;
-    let then = if moved {
-        format!("; then copy \"hooks\" from {} to {shown}, because CLAUDE_CONFIG_DIR is set", usual.display())
-    } else {
-        String::new()
-    };
     let project = settings_path(true)?;
     // Any of these files can turn hooks off. Reading them runs nothing. In the home folder
     // the user's and the project's are the same file.
     let mut seen = Vec::new();
-    for file in [&claude_settings(false)?.0, &project, &project.with_file_name("settings.local.json")] {
+    for file in [&settings_path(false)?, &project, &project.with_file_name("settings.local.json")] {
         let real = std::fs::canonicalize(file).ok();
         if real.is_some() && seen.contains(&real) {
             continue;
@@ -143,14 +122,9 @@ fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>
     let commands = tokenmoth_hook_commands(&root);
     if commands.is_empty() {
         let what = format!("no hook in {shown}");
-        let copied = moved && load_settings(&usual).is_ok_and(|r| !tokenmoth_hook_commands(&r).is_empty());
-        if copied {
-            // Not `setup`: without its server it would move these hooks to the public one.
-            let from = usual.display();
-            report.problem(&what, &format!("CLAUDE_CONFIG_DIR is set: copy \"hooks\" from {from} to this file"));
-        } else {
-            report.problem(&what, &format!("run: {}{then}", setup(None, local)));
-        }
+        // Hooks the user has in ~/.claude name the right server.
+        let known = hooks_in_default_dir().iter().find_map(|c| hook_api_url(c)).filter(|_| !local);
+        report.problem(&what, &format!("run: {}", setup(known.as_deref(), local)));
         if !local {
             describe_project_hook(&project);
         }
@@ -164,10 +138,10 @@ fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>
     if servers.len() > 1 {
         report.problem(
             &format!("the hooks report to different servers: {}", servers.join(", ")),
-            &format!("run setup with the right one: {}{then}", setup_for_another_server(local)),
+            &format!("run setup with the right one: {}", setup_for_another_server(local)),
         );
     }
-    let fix = format!("run: {}{then}", setup(Some(&api_url), local));
+    let fix = format!("run: {}", setup(Some(&api_url), local));
     let missing: Vec<&str> = EVENTS.into_iter().filter(|ev| !has_hook(&root, ev)).collect();
     if missing.is_empty() {
         report.ok(&format!("hooks installed ({}) in {shown}", EVENTS.join(" + ")));
@@ -195,7 +169,7 @@ fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>
             Some(v) => report.ok(&format!("the hooks run {bin} ({v})")),
         }
     }
-    Ok(Some(Hooks { api_url, then, outdated }))
+    Ok(Some(Hooks { api_url, outdated }))
 }
 
 /// Says what a project's hook would do, so that the user can tell whether it is theirs.
@@ -344,7 +318,7 @@ fn check_server(report: &mut Report, hooks: &Hooks, key: &Key, local: bool) {
         }
         Answer::WrongServer => report.problem(
             &format!("{api_url} is no TokenMoth server"),
-            &format!("run setup with the address of the API: {}{}", setup_for_another_server(local), hooks.then),
+            &format!("run setup with the address of the API: {}", setup_for_another_server(local)),
         ),
         Answer::NoAnswer => {
             report.problem(&format!("no answer from {api_url}"), &format!("check your connection, and the address if it is your own server{kept}"))

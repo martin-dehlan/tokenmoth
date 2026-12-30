@@ -316,37 +316,71 @@ fn a_rejected_key_from_the_environment_names_the_variable() {
 }
 
 #[test]
-fn the_settings_claude_code_reads_are_checked() {
+fn every_command_uses_the_folder_claude_code_reads() {
     let home = Home::new("elsewhere");
     let (url, _rx) = api(|| {});
-    home.setup(&url);
-    let run = || {
+    let run = |args: &[&str]| {
         let out = home
-            .command(&["status"])
+            .command(args)
             .env("CLAUDE_CONFIG_DIR", home.0.join("other"))
             .output()
             .unwrap();
-        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        let text = String::from_utf8(out.stdout).unwrap();
+        (
+            out.status.success(),
+            text + &String::from_utf8(out.stderr).unwrap(),
+        )
     };
-    let (ok, text) = run();
-    assert!(!ok);
-    // Not `setup`, which would move the hooks in ~/.claude to the public server.
-    assert_says(&text, &["CLAUDE_CONFIG_DIR is set: copy \"hooks\" from"]);
-    assert!(!text.contains("tokenmoth setup"), "{text}");
+    let read = |path: &std::path::Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
     let other = home.0.join("other/settings.json");
-    std::fs::create_dir_all(home.0.join("other")).unwrap();
 
-    let usual = std::fs::read_to_string(home.settings()).unwrap();
-    let mut root: Value = serde_json::from_str(&usual).unwrap();
-    root["hooks"].as_object_mut().unwrap().remove("Stop");
-    std::fs::write(&other, root.to_string()).unwrap();
-    let advice = format!("setup --api-url {url}; then copy \"hooks\" from");
-    assert_says(&run().1, &["the Stop hook is missing", &advice]);
+    // Hooks from a setup that ignored the variable.
+    home.setup(&url);
+    let before = read(&home.settings());
+    let (ok, text) = run(&["status"]);
+    assert!(!ok);
+    assert_says(&text, &["no hook in", &format!("setup --api-url {url}")]);
 
-    std::fs::copy(home.settings(), &other).unwrap();
-    let (ok, text) = run();
+    let (ok, text) = run(&["setup", "--key", KEY, "--api-url", &url]);
+    assert!(ok, "{text}");
+    assert_says(&text, &["~/.claude/settings.json has tokenmoth hooks too"]);
+    assert!(read(&other)["hooks"]["Stop"].is_array());
+    let (ok, text) = run(&["status"]);
     assert!(ok, "{text}");
 
+    let (ok, text) = run(&["limits", "on", "--api-url", &url]);
+    assert!(ok, "{text}");
+    assert!(read(&other)["statusLine"].is_object());
+    assert!(home.0.join("other/tokenmoth-statusline.json").exists());
+    let (ok, text) = run(&["limits", "off"]);
+    assert!(ok, "{text}");
+    assert_eq!(read(&other).get("statusLine"), None);
+
+    // The other hooks stay, and so do the notes they need.
+    let notes = home.0.join(".tokenmoth/sessions");
+    std::fs::create_dir_all(&notes).unwrap();
+    let (ok, text) = run(&["uninstall"]);
+    assert!(ok, "{text}");
+    assert_says(
+        &text,
+        &["removed tokenmoth hook", "unset CLAUDE_CONFIG_DIR"],
+    );
+    assert!(!read(&other).to_string().contains("tokenmoth"));
+    assert!(notes.exists());
+    assert_eq!(read(&home.settings()), before);
+
+    assert!(home.command(&["uninstall"]).status().unwrap().success());
+    assert!(!read(&home.settings()).to_string().contains("tokenmoth"));
+    assert!(!notes.exists());
+}
+
+#[test]
+fn a_projects_local_settings_can_turn_hooks_off() {
+    let home = Home::new("localoff");
+    let (url, _rx) = api(|| {});
+    home.setup(&url);
     let project = home.0.join("project/.claude/settings.local.json");
     std::fs::write(project, r#"{ "disableAllHooks": true }"#).unwrap();
     assert_says(

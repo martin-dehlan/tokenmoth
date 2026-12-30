@@ -34,6 +34,7 @@ impl Home {
             .args(args)
             .env("HOME", &self.0)
             .env("USERPROFILE", &self.0)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("TOKENMOTH_API_KEY", "tm_test")
             .env_remove("TOKENMOTH_DETACHED")
             .stdin(Stdio::piped())
@@ -282,7 +283,8 @@ fn uninstall_removes_the_notes_even_without_a_hook() {
     let mut c = Command::new(env!("CARGO_BIN_EXE_tokenmoth"));
     c.arg("uninstall")
         .env("HOME", &home.0)
-        .env("USERPROFILE", &home.0);
+        .env("USERPROFILE", &home.0)
+        .env_remove("CLAUDE_CONFIG_DIR");
     assert!(c.output().unwrap().status.success());
     assert!(!home.0.join(".tokenmoth/sessions").exists());
 }

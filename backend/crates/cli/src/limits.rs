@@ -359,7 +359,7 @@ fn original_of(ours: &str, state: Option<State>, windows: bool) -> anyhow::Resul
     match state {
         Some(s) => Ok(s.command),
         None if windows => anyhow::bail!(
-            "tokenmoth-statusline.json is missing, so the status line you had before is unknown. Set `statusLine` in ~/.claude/settings.json yourself, or remove it, and run this again. Nothing was changed."
+            "tokenmoth-statusline.json is missing, so the status line you had before is unknown. Set `statusLine` in your Claude Code settings yourself, or remove it, and run this again. Nothing was changed."
         ),
         None => Ok(embedded(ours)),
     }

@@ -45,6 +45,7 @@ impl Home {
         c.args(args)
             .env("HOME", &self.0)
             .env("USERPROFILE", &self.0)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("TOKENMOTH_API_KEY")
             .current_dir(&self.0);
         c
