@@ -155,22 +155,15 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
               <RevealOnView className="flex flex-wrap gap-2 mcp-chips">
                 {mcpNames.map((m) => {
                   const calls = s.mcpCalls[m] ?? 0;
-                  const dead = hasAnatomy && calls === 0;
                   return (
                     <span
                       key={m}
-                      data-dead={dead ? "" : undefined}
-                      className={`text-[11px] font-mono border rounded-btn px-2 py-1 ${
-                        dead
-                          ? "bg-danger/10 text-danger border-danger/60 font-medium"
-                          : "text-muted border-hair"
-                      }`}
-                      title={dead ? "loaded but never called this session: drop it" : undefined}
+                      className="text-2xs font-mono border rounded-btn px-2 py-1 text-muted border-hair"
                     >
                       {m}
                       {hasAnatomy && (
                         <span
-                          className={`ml-1.5 tabular-nums ${dead ? "font-medium" : "text-accent"}`}
+                          className={`ml-1.5 tabular-nums ${calls === 0 ? "text-faint" : "text-accent"}`}
                         >
                           {calls === 0 ? "0 calls" : `${calls}×`}
                         </span>
@@ -182,15 +175,16 @@ export default async function SessionDetail(props: { params: Promise<{ id: strin
               <p className="mt-3 text-[10px] text-faint leading-relaxed max-w-prose">
                 {hasAnatomy ? (
                   <>
-                    Every loaded server&apos;s tool schemas sit in the {fmtTokens(s.baselineTokens)}{" "}
-                    baseline re-read on each of the {s.turnCount} calls. Servers at 0 calls paid
-                    that price for nothing this session.
+                    By default, Claude Code loads a server&apos;s tool definitions only when needed, so
+                    a server at 0 calls usually adds little to the {fmtTokens(s.baselineTokens)}{" "}
+                    baseline. With tool search off, all definitions are part of it, on each of the{" "}
+                    {s.turnCount} calls.
                   </>
                 ) : (
                   <>
-                    Per-server token cost isn&apos;t separately measurable: MCP tool schemas are
-                    injected into the request, not the transcript. That cost is already counted in
-                    this session&apos;s totals above.
+                    Per-server token cost isn&apos;t separately measurable. By default, Claude Code
+                    loads a server&apos;s tool definitions only when needed; whatever was loaded is
+                    already counted in this session&apos;s totals above.
                   </>
                 )}
               </p>

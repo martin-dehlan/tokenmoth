@@ -26,7 +26,7 @@ and a clean light/dark Next.js dashboard.
 ## Why
 
 - **Per-repo attribution** — usage and cost split by Git project, not one global number.
-- **Optimizer** — which MCP servers load every session vs actually get *called*; drop the dead ones.
+- **Optimizer** — which MCP servers are set up vs actually get *called*, and what hooks and plugins inject.
 - **Per-session anatomy** — input / output / cache, per model, per plugin, per run.
 - **Hook & plugin cost** — what each injection quietly costs you per month.
 - **Privacy-first** — transcripts parsed locally; only an aggregated, whitelisted summary leaves your machine.
