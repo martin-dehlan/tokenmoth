@@ -8,11 +8,15 @@ their [GitHub releases](https://github.com/martin-dehlan/tokenmoth/releases).
 
 A report that fails is sent again later, and a new command says whether tracking works.
 
-To update, run `npx -y tokenmoth@latest setup`. With your own server, add `--api-url <server>`. If you
-installed `tokenmoth` itself, update it the same way you installed it, then run `tokenmoth setup`.
+To update, run `npx -y tokenmoth@latest setup`. If you installed `tokenmoth` itself, update it the same
+way you installed it, then run `tokenmoth setup`.
 
 Reports that failed before this update are not found by themselves. To send them, run
-`npx -y tokenmoth@latest backfill` once.
+`npx -y tokenmoth@latest backfill` once. It sends the sessions still on this machine; those that
+already arrived are not counted twice.
+
+**With your own server**, add `--api-url <server>` to both `setup` and `backfill`. Without it, they use
+`https://api.tokenmoth.com`.
 
 ### Added
 
@@ -23,10 +27,11 @@ Reports that failed before this update are not found by themselves. To send them
 ### Changed
 
 - To send reports again later, the tool keeps a small note per session in `~/.tokenmoth/sessions`. It
-  holds local file paths, the server and a short hash of your API key. It is deleted a day after the
-  session is fully sent. A session that cannot be sent keeps its note until its transcript is gone.
-- `~/.tokenmoth/last-report.json` holds the time of the last report for `status`.
-- Notes and time stay on your machine, and `uninstall` deletes them (#396, #397, #398).
+  holds local file paths, the server and a short hash of your API key. A later report
+  deletes it once the session is fully sent and a day old. A session that cannot be sent keeps its note until its transcript is gone.
+- `~/.tokenmoth/last-report.json` holds the time of the last report, the server and the same
+  hash, for `status`.
+- These files stay on your machine, and `tokenmoth uninstall` deletes them (#396, #397, #398).
 
 ### Fixed
 
