@@ -171,6 +171,9 @@ settings**. The installed hook runs `tokenmoth report --detach`, which re-spawns
 background and returns instantly so SessionEnd never blocks — the orphaned child parses
 the transcript and POSTs usage. Repo name is auto-detected per project.
 
+Nothing in the dashboard? `tokenmoth status` checks the hooks, the key and the server, shows
+the last report, and names the fix for each problem.
+
 Remove the hook cleanly with `tokenmoth uninstall` (touches only tokenmoth's entry).
 
 ### Limits per repo (opt-in)

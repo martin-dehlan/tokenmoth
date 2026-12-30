@@ -17,6 +17,17 @@ tokenmoth setup --api-url https://api.tokenmoth.com   # paste your key when aske
 Other install paths (curl / PowerShell / Homebrew) and full docs:
 <https://github.com/martin-dehlan/tokenmoth#install>
 
+### Is it working?
+
+```bash
+npx -y tokenmoth@latest status   # or: tokenmoth status
+```
+
+Checks the hooks, your API key, the server and the version the hooks run, shows the last
+report and sessions that still wait to be sent, and names the fix for each problem. It
+sends no usage and exits with 1 when something is wrong. Use `--local` for hooks installed
+with `setup --local`.
+
 ### Import past sessions (backfill)
 
 Already used Claude Code before installing? Pull your history in (idempotent —
