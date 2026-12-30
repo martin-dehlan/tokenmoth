@@ -141,7 +141,7 @@ login and may be refused; `scripts/deploy-api.sh` loads it again by itself.
    - Way back: `vercel rollback <the URL from Before, step 5>`. On the
      Hobby plan that works only for the deployment right before the live one. After it, the next deploy
      does not go live by itself: `vercel promote <its URL>`.
-5. **CLI:** right after step 4, tag and run `release.yml` (*CLI release*, step 2). Until it is out,
+5. **CLI:** right after step 4, tag and run `release.yml` (*CLI release*, steps 2 to 5). Until it is out,
    `@latest` is the old version and commands the dashboard shows for the new one do nothing new.
    - Check: `npm view tokenmoth version` and `npx -y tokenmoth@latest --version` print the new
      version.
@@ -284,10 +284,11 @@ seen as `true` proves nothing (wrong hash or project).
    `PUBLISH_NPM=true`. That step needs the secret `NPM_TOKEN`, a granular token with
    write access to `tokenmoth`. An `E404` on `PUT registry.npmjs.org/tokenmoth`
    means the token has expired.
-4. Replace the generated release notes with the version's part of the changelog:
+4. When the workflow has finished, replace the generated release notes with the version's part of
+   the changelog:
    ```sh
    awk '/^## /{p=index($0,"[X.Y.Z]")>0; next} p' CHANGELOG.md > notes.md
-   gh release edit cli-vX.Y.Z --notes-file notes.md
+   test -s notes.md && gh release edit cli-vX.Y.Z --notes-file notes.md && rm notes.md
    ```
 5. Check: `npx -y tokenmoth@latest --version`, then `npx -y tokenmoth@latest status`.
 

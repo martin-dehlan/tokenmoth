@@ -35,8 +35,21 @@ const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tokenmoth-che
 const at = (...p) => path.join(tmp, ...p);
 for (const d of ["home/app", "dist", "npm"]) fs.mkdirSync(at(d), { recursive: true });
 
-const env = { ...process.env, HOME: at("home"), npm_config_cache: at("cache"), npm_config_update_notifier: "false" };
-for (const k of ["CLAUDE_CONFIG_DIR", "TOKENMOTH_API_KEY", "TOKENMOTH_SKIP_DOWNLOAD"]) delete env[k];
+// Without what npm, a proxy or this shell would add. The registry is a closed port: nothing may
+// need it, and `npx` would send the package name to the real one for an audit.
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([k]) => !/^npm_|_proxy$/i.test(k) && !/^(CLAUDE_CONFIG_DIR|TOKENMOTH_.*)$/.test(k),
+  ),
+);
+Object.assign(env, {
+  HOME: at("home"),
+  npm_config_cache: at("cache"),
+  npm_config_registry: "http://127.0.0.1:9",
+  npm_config_audit: "false",
+  npm_config_fund: "false",
+  npm_config_update_notifier: "false",
+});
 
 /** Runs without a terminal; `out` holds stdout and stderr. */
 function run(command, args, { input = "" } = {}) {
@@ -90,13 +103,14 @@ async function main() {
   const name = `tokenmoth-${target}.tar.gz`;
   fs.copyFileSync(binary, at("dist/tokenmoth"));
   fs.chmodSync(at("dist/tokenmoth"), 0o755);
-  if (process.platform === "darwin") execFileSync("codesign", ["--verify", "--strict", at("dist/tokenmoth")]);
+  // Only arm64 builds are signed by the linker, and only they need it (see release.yml).
+  if (process.platform === "darwin" && process.arch === "arm64") execFileSync("codesign", ["--verify", "--strict", at("dist/tokenmoth")]);
   execFileSync("tar", ["-czf", at("dist", name), "-C", at("dist"), "tokenmoth"]);
   const hash = createHash("sha256").update(fs.readFileSync(at("dist", name))).digest("hex");
   fs.writeFileSync(at("dist", `${name}.sha256`), `${hash}\n`);
   fs.writeFileSync(
     at("cert.cnf"),
-    "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\n",
+    "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=127.0.0.1\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:TRUE\n",
   );
   execFileSync(
     "openssl",
@@ -108,7 +122,7 @@ async function main() {
     if (!fs.existsSync(file)) return res.writeHead(404).end();
     res.end(fs.readFileSync(file));
   });
-  env.TOKENMOTH_DIST_BASE = `https://localhost:${await listen(dist)}`;
+  env.TOKENMOTH_DIST_BASE = `https://127.0.0.1:${await listen(dist)}`;
   env.NODE_EXTRA_CA_CERTS = at("cert.pem");
 
   await ok("npm", ["pack", path.join(root, "npm"), "--pack-destination", tmp]);

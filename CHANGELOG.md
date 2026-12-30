@@ -6,27 +6,37 @@ their [GitHub releases](https://github.com/martin-dehlan/tokenmoth/releases).
 
 ## [0.3.0] — 2026-12-30
 
-Sessions no longer go missing without a word, and a new command says whether tracking works.
+A report that fails is sent again later, and a new command says whether tracking works.
 
-To update, run `npx -y tokenmoth@latest setup`. With your own server, add `--api-url <server>`.
+To update, run `npx -y tokenmoth@latest setup`. With your own server, add `--api-url <server>`. If you
+installed `tokenmoth` itself, update it the same way you installed it, then run `tokenmoth setup`.
+
+Reports that failed before this update are not found by themselves. To send them, run
+`npx -y tokenmoth@latest backfill` once.
 
 ### Added
 
-- `tokenmoth status` checks the hooks, your API key and the server. It shows when the last report
-  was sent and how many sessions still wait, and names the fix for each problem (#398).
+- `npx -y tokenmoth@latest status` (or `tokenmoth status`, if installed) checks the hooks, your API
+  key and the server. It shows when the last report was sent and how many sessions still wait, and
+  names the fix for each problem (#398).
 
 ### Changed
 
-- To send reports again later, the tool keeps a small note per session in `~/.tokenmoth/sessions`
-  for up to a day. The note holds file paths and stays on your machine. `tokenmoth uninstall`
-  deletes it (#396, #397).
+- To send reports again later, the tool keeps a small note per session in `~/.tokenmoth/sessions`. It
+  holds local file paths, the server and a short hash of your API key. It is deleted a day after the
+  session is fully sent. A session that cannot be sent keeps its note until its transcript is gone.
+- `~/.tokenmoth/last-report.json` holds the time of the last report for `status`.
+- Notes and time stay on your machine, and `uninstall` deletes them (#396, #397, #398).
 
 ### Fixed
 
 - The last response of a turn could be missing from a report, because Claude Code had not written it
   to the transcript yet. The tool now looks a second time (#396).
 - A report that fails, for example without a connection, is sent again by a later session. Before,
-  it was lost (#397).
+  it was lost. After a change of the API key, `setup` counts the sessions that still wait and names
+  the `backfill` command that sends them with the new key (#397).
+- On Windows, the report in the background no longer keeps the output of the hook open, so nothing
+  waits for it (#396).
 
 ### Security
 
