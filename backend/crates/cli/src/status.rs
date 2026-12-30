@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The last release that kept no notes and no time of its last report.
+const LAST_WITHOUT_RECORD: &str = "0.2.0";
 
 /// Prints one line per check and counts what is broken.
 #[derive(Default)]
@@ -23,21 +25,28 @@ struct Report {
 
 impl Report {
     fn ok(&self, text: &str) {
-        println!("✓ {text}");
+        println!("✓ {}", clean(text));
     }
     /// Worth knowing, but new sessions are tracked.
     fn note(&self, text: &str, fix: &str) {
-        println!("⚠ {text}\n  → {fix}");
+        println!("⚠ {}\n  → {}", clean(text), clean(fix));
     }
     fn problem(&mut self, text: &str, fix: &str) {
         self.problems += 1;
-        println!("✗ {text}\n  → {fix}");
+        println!("✗ {}\n  → {}", clean(text), clean(fix));
     }
+}
+
+/// Text from a settings file must not add lines or escape codes to the output.
+fn clean(text: &str) -> String {
+    text.replace(char::is_control, "?")
 }
 
 /// What the installed hooks say.
 struct Hooks {
     api_url: String,
+    /// What to do after `setup`, when it writes to another file than Claude Code reads.
+    then: String,
     /// They run a version that may keep no record of its reports (before #397).
     outdated: bool,
 }
@@ -78,6 +87,10 @@ fn setup(api_url: Option<&str>, local: bool) -> String {
     }
 }
 
+fn setup_for_another_server(local: bool) -> String {
+    cli(&format!("setup{} --api-url <server>", if local { " --local" } else { "" }))
+}
+
 /// The user settings Claude Code reads. `setup` always writes to ~/.claude (#406).
 fn claude_settings(local: bool) -> anyhow::Result<(PathBuf, bool)> {
     let usual = settings_path(local)?;
@@ -96,9 +109,22 @@ fn claude_settings(local: bool) -> anyhow::Result<(PathBuf, bool)> {
 fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>> {
     let (path, moved) = claude_settings(local)?;
     let shown = path.display();
+    let usual = settings_path(local)?;
+    let then = if moved {
+        format!("; then copy \"hooks\" from {} to {shown}, because CLAUDE_CONFIG_DIR is set", usual.display())
+    } else {
+        String::new()
+    };
     let project = settings_path(true)?;
-    // Any of these files can turn hooks off. Reading them runs nothing.
+    // Any of these files can turn hooks off. Reading them runs nothing. In the home folder
+    // the user's and the project's are the same file.
+    let mut seen = Vec::new();
     for file in [&claude_settings(false)?.0, &project, &project.with_file_name("settings.local.json")] {
+        let real = std::fs::canonicalize(file).ok();
+        if real.is_some() && seen.contains(&real) {
+            continue;
+        }
+        seen.push(real);
         let off = load_settings(file).is_ok_and(|r| r["disableAllHooks"] == Value::Bool(true));
         if off {
             report.problem(
@@ -117,15 +143,13 @@ fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>
     let commands = tokenmoth_hook_commands(&root);
     if commands.is_empty() {
         let what = format!("no hook in {shown}");
-        if moved {
-            let usual = settings_path(false)?;
-            let fix = format!(
-                "CLAUDE_CONFIG_DIR is set, but setup writes to {0}. Run setup, then copy \"hooks\" from {0}",
-                usual.display()
-            );
-            report.problem(&what, &fix);
+        let copied = moved && load_settings(&usual).is_ok_and(|r| !tokenmoth_hook_commands(&r).is_empty());
+        if copied {
+            // Not `setup`: without its server it would move these hooks to the public one.
+            let from = usual.display();
+            report.problem(&what, &format!("CLAUDE_CONFIG_DIR is set: copy \"hooks\" from {from} to this file"));
         } else {
-            report.problem(&what, &format!("run: {}", setup(None, local)));
+            report.problem(&what, &format!("run: {}{then}", setup(None, local)));
         }
         if !local {
             describe_project_hook(&project);
@@ -133,8 +157,17 @@ fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>
         return Ok(None);
     }
     // A hook without `--api-url` reports to the default server.
-    let api_url = commands.iter().find_map(|c| hook_api_url(c)).unwrap_or_else(|| DEFAULT_API.to_string());
-    let fix = format!("run: {}", setup(Some(&api_url), local));
+    let mut servers: Vec<String> =
+        commands.iter().map(|c| hook_api_url(c).unwrap_or_else(|| DEFAULT_API.to_string())).collect();
+    servers.dedup();
+    let api_url = servers[0].clone();
+    if servers.len() > 1 {
+        report.problem(
+            &format!("the hooks report to different servers: {}", servers.join(", ")),
+            &format!("run setup with the right one: {}{then}", setup_for_another_server(local)),
+        );
+    }
+    let fix = format!("run: {}{then}", setup(Some(&api_url), local));
     let missing: Vec<&str> = EVENTS.into_iter().filter(|ev| !has_hook(&root, ev)).collect();
     if missing.is_empty() {
         report.ok(&format!("hooks installed ({}) in {shown}", EVENTS.join(" + ")));
@@ -151,15 +184,18 @@ fn check_hooks(report: &mut Report, local: bool) -> anyhow::Result<Option<Hooks>
     let mut outdated = false;
     for bin in binaries {
         match hook_version(&bin) {
+            None if is_bare(&bin) && cfg!(windows) => {
+                report.problem(&format!("the hooks run {bin}, but there is no tokenmoth.exe on PATH"), &fix)
+            }
             None => report.problem(&format!("the hooks run {bin}, which does not start"), &fix),
             Some(v) if version_older(&v, VERSION) => {
-                outdated = true;
+                outdated |= keeps_no_record(&v);
                 report.note(&format!("the hooks run {bin}, an older version ({v})"), &fix);
             }
             Some(v) => report.ok(&format!("the hooks run {bin} ({v})")),
         }
     }
-    Ok(Some(Hooks { api_url, outdated }))
+    Ok(Some(Hooks { api_url, then, outdated }))
 }
 
 /// Says what a project's hook would do, so that the user can tell whether it is theirs.
@@ -168,15 +204,23 @@ fn describe_project_hook(project: &Path) {
     let Some(command) = commands.first() else { return };
     let bin = hook_binary(command).unwrap_or_else(|| "an unknown program".to_string());
     let server = hook_api_url(command).unwrap_or_else(|| DEFAULT_API.to_string());
-    println!("  this project has a hook of its own. It runs {bin} and reports to {server}");
+    println!("  this project has a hook of its own. It runs {} and reports to {}", clean(&bin), clean(&server));
     println!("  only if you installed it yourself with `setup --local`, check it with: {}", cli("status --local"));
+}
+
+fn keeps_no_record(version: &str) -> bool {
+    !version_older(LAST_WITHOUT_RECORD, version)
+}
+
+fn is_bare(bin: &str) -> bool {
+    Path::new(bin).components().count() == 1
 }
 
 /// None when the program does not start.
 fn hook_version(bin: &str) -> Option<String> {
     let me = std::env::current_exe().ok()?;
     let mut path = PathBuf::from(bin);
-    if path.components().count() == 1 {
+    if is_bare(bin) {
         // Windows would also look beside this program, where the hook's shell does not.
         path = tokenmoth_on_path(&me, &std::env::var_os("PATH")?).into_iter().next()?.0;
     }
@@ -265,7 +309,11 @@ fn ask(api_url: &str, key: &str) -> Answer {
         Err(_) => return Answer::NoAnswer,
     };
     match response.status().as_u16() {
-        200..=299 if response.json::<Vec<RepoGroup>>().is_ok() => Answer::Accepted,
+        200..=299 => match response.json::<Vec<RepoGroup>>() {
+            Ok(_) => Answer::Accepted,
+            Err(e) if e.is_timeout() => Answer::NoAnswer,
+            Err(_) => Answer::WrongServer,
+        },
         401 | 403 => Answer::Rejected,
         429 => Answer::TooMany,
         s if s >= 500 => Answer::Broken(s),
@@ -296,13 +344,10 @@ fn check_server(report: &mut Report, hooks: &Hooks, key: &Key, local: bool) {
         }
         Answer::WrongServer => report.problem(
             &format!("{api_url} is no TokenMoth server"),
-            &format!(
-                "run setup with the address of the API: {}",
-                cli(&format!("setup{} --api-url <server>", if local { " --local" } else { "" }))
-            ),
+            &format!("run setup with the address of the API: {}{}", setup_for_another_server(local), hooks.then),
         ),
         Answer::NoAnswer => {
-            report.problem(&format!("no answer from {api_url}"), &format!("check your connection{kept}"))
+            report.problem(&format!("no answer from {api_url}"), &format!("check your connection, and the address if it is your own server{kept}"))
         }
     }
 }
@@ -361,6 +406,8 @@ mod tests {
 
     #[test]
     fn an_older_hook_is_not_said_to_have_sent_nothing() {
+        assert!(keeps_no_record("0.1.9") && keeps_no_record("0.2.0"));
+        assert!(!keeps_no_record("0.2.1") && !keeps_no_record("0.3.0"));
         assert!(no_report(true).contains("unknown"));
         assert!(no_report(false).contains("no report sent yet"));
     }

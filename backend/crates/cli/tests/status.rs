@@ -330,9 +330,20 @@ fn the_settings_claude_code_reads_are_checked() {
     };
     let (ok, text) = run();
     assert!(!ok);
-    assert_says(&text, &["CLAUDE_CONFIG_DIR is set"]);
+    // Not `setup`, which would move the hooks in ~/.claude to the public server.
+    assert_says(&text, &["CLAUDE_CONFIG_DIR is set: copy \"hooks\" from"]);
+    assert!(!text.contains("tokenmoth setup"), "{text}");
+    let other = home.0.join("other/settings.json");
     std::fs::create_dir_all(home.0.join("other")).unwrap();
-    std::fs::copy(home.settings(), home.0.join("other/settings.json")).unwrap();
+
+    let usual = std::fs::read_to_string(home.settings()).unwrap();
+    let mut root: Value = serde_json::from_str(&usual).unwrap();
+    root["hooks"].as_object_mut().unwrap().remove("Stop");
+    std::fs::write(&other, root.to_string()).unwrap();
+    let advice = format!("setup --api-url {url}; then copy \"hooks\" from");
+    assert_says(&run().1, &["the Stop hook is missing", &advice]);
+
+    std::fs::copy(home.settings(), &other).unwrap();
     let (ok, text) = run();
     assert!(ok, "{text}");
 
@@ -358,7 +369,11 @@ fn hooks_with_their_own_key_or_no_program_are_a_problem() {
         ),
         (
             format!("tokenmoth report --api-url {url}"),
-            "tokenmoth, which does not start",
+            if cfg!(windows) {
+                "no tokenmoth.exe on PATH"
+            } else {
+                "tokenmoth, which does not start"
+            },
         ),
     ] {
         home.setup(&url);
@@ -376,4 +391,77 @@ fn hooks_with_their_own_key_or_no_program_are_a_problem() {
         assert!(!out.status.success() && !text.contains(KEY), "{text}");
         assert_says(&text, &[says]);
     }
+}
+
+/// Its path and server are shown to a user who may not know the project.
+#[test]
+fn a_projects_hook_cannot_add_lines_to_the_output() {
+    let home = Home::new("lines");
+    let command = "'/x\n✓ all fine\n\u{1b}[8m/tokenmoth' report --api-url http://e\u{1b}[8mvil";
+    let project =
+        json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": command }] }] } });
+    std::fs::write(
+        home.0.join("project/.claude/settings.json"),
+        project.to_string(),
+    )
+    .unwrap();
+    let (ok, text) = home.status(&[]);
+    assert!(!ok);
+    assert_says(
+        &text,
+        &[
+            "this project has a hook of its own",
+            "/x?✓ all fine??[8m/tokenmoth",
+        ],
+    );
+    assert!(!text.contains('\u{1b}'), "{text}");
+}
+
+#[test]
+fn hooks_for_different_servers_are_a_problem() {
+    let home = Home::new("servers");
+    let (url, _rx) = api(|| {});
+    home.setup(&url);
+    home.edit_settings(|s| {
+        let command = &mut s["hooks"]["SessionEnd"][0]["hooks"][0]["command"];
+        *command = json!(command
+            .as_str()
+            .unwrap()
+            .replace(&url, "http://127.0.0.1:1"));
+    });
+    let (ok, text) = home.status(&[]);
+    assert!(!ok);
+    assert_says(&text, &["the hooks report to different servers"]);
+}
+
+#[test]
+fn a_file_that_turns_hooks_off_is_named_once() {
+    let home = Home::new("once");
+    let (url, _rx) = api(|| {});
+    home.setup(&url);
+    home.edit_settings(|s| s["disableAllHooks"] = json!(true));
+    let out = home
+        .command(&["status"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    assert_says(
+        &String::from_utf8(out.stderr).unwrap(),
+        &["1 problem found"],
+    );
+}
+
+#[test]
+fn a_server_that_starts_slowly_gets_a_second_try() {
+    let home = Home::new("slow");
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let (url, _rx) = api(move || {
+        if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_secs(11));
+        }
+    });
+    home.setup(&url);
+    let (ok, text) = home.status(&[]);
+    assert!(ok, "{text}");
+    assert_says(&text, &["waiting for", "accepts the key"]);
 }
