@@ -2,50 +2,19 @@
 //! local stand-in for the API. All numbers are made up. On Windows the status line runs
 //! in Git Bash, as in Claude Code, so `sh` has to be on the PATH.
 
+mod common;
+
+use common::{api, next};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(windows)]
+use std::io::Read;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+#[cfg(windows)]
 use std::time::Duration;
 
 const BIN: &str = env!("CARGO_BIN_EXE_tokenmoth");
-
-/// Answers 202 to everything and passes on "METHOD path body". `during` runs while the
-/// client waits for the answer.
-fn api(during: impl Fn() + Send + 'static) -> (String, Receiver<String>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut reader = BufReader::new(stream.unwrap());
-            let mut first = String::new();
-            reader.read_line(&mut first).unwrap();
-            let mut len = 0;
-            loop {
-                let mut h = String::new();
-                reader.read_line(&mut h).unwrap();
-                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap();
-                }
-                if h.trim().is_empty() {
-                    break;
-                }
-            }
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body).unwrap();
-            let line = first.trim().trim_end_matches(" HTTP/1.1");
-            let _ = tx.send(format!("{line} {}", String::from_utf8(body).unwrap()));
-            during();
-            let _ = write!(
-                reader.get_mut(),
-                "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-            );
-        }
-    });
-    (url, rx)
-}
 
 struct Home(PathBuf);
 
@@ -129,10 +98,6 @@ impl Drop for Home {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn next(rx: &Receiver<String>) -> String {
-    rx.recv_timeout(Duration::from_secs(20)).expect("a request")
 }
 
 fn mine() -> Value {

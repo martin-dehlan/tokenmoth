@@ -17,6 +17,7 @@
 //!   * `tokenmoth limits on|off`       — opt-in: the weekly limit per repo (limits.rs).
 
 mod limits;
+mod reported;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
@@ -724,6 +725,9 @@ fn tokenmoth_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<(PathBuf
 
 fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     let path = settings_path(local)?;
+    if let Some(dir) = reported::dir().filter(|_| !local) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     if !path.exists() {
         println!("no settings file at {} — nothing to remove", path.display());
         return Ok(());
@@ -841,10 +845,11 @@ fn cmd_report(key: Option<&str>, api_url: &str, detach: bool) -> anyhow::Result<
     // must never break the user's session.
     let Some(key) = resolve_key(key) else { return Ok(()) };
 
-    if detach && std::env::var_os("TOKENMOTH_DETACHED").is_none() {
+    let detached = std::env::var_os("TOKENMOTH_DETACHED").is_some();
+    if detach && !detached {
         return spawn_detached(&key, api_url, &buf);
     }
-    process_report(&key, api_url, &buf)
+    process_report(&key, api_url, &buf, detached)
 }
 
 /// `report --dry-run`: print the exact telemetry payload the most recent
@@ -897,6 +902,8 @@ fn cmd_report_dry_run() -> anyhow::Result<()> {
 /// The key travels via env, not argv — argv is visible in `ps`.
 fn spawn_detached(key: &str, api_url: &str, payload: &str) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
+    #[cfg(windows)]
+    keep_own_pipes();
     let mut child = std::process::Command::new(exe)
         .args(["report", "--api-url", api_url])
         .env("TOKENMOTH_API_KEY", key)
@@ -912,6 +919,28 @@ fn spawn_detached(key: &str, api_url: &str, payload: &str) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Windows hands every inheritable handle to a new process, so the background report
+/// would keep the hook's own output pipes open, and whoever reads them would wait for it.
+#[cfg(windows)]
+fn keep_own_pipes() {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+    }
+    let own = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for handle in own {
+        // SAFETY: only changes a flag of this process's own standard handles. A missing
+        // or invalid one makes the call fail, which changes nothing.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 /// The hook payload's `session_id`, or None when missing, blank or a path — then
 /// the report is skipped instead of inventing a colliding "unknown" id.
 fn hook_session_id(hook: &Value) -> Option<String> {
@@ -922,54 +951,105 @@ fn hook_session_id(hook: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn process_report(key: &str, api_url: &str, buf: &str) -> anyhow::Result<()> {
+/// `background`: nothing waits for this process, so it can wait for the transcript.
+fn process_report(key: &str, api_url: &str, buf: &str, background: bool) -> anyhow::Result<()> {
     let hook: Value = serde_json::from_str(buf).unwrap_or_else(|_| json!({}));
     // No session id → skip the POST entirely. A defaulted "unknown" id collides
     // globally server-side (every keyless session upserts ONE row). Silent
     // success — hooks must never break a session (audit fix).
     let Some(session_id) = hook_session_id(&hook) else { return Ok(()) };
-    let cwd = hook.get("cwd").and_then(|v| v.as_str()).unwrap_or(".").to_string();
-    let transcript_path = hook.get("transcript_path").and_then(|v| v.as_str());
+    let Some(transcript) = hook.get("transcript_path").and_then(|v| v.as_str()) else { return Ok(()) };
+    let cwd = hook.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
 
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    let notes = reported::dir();
+    let account = reported::account(key);
+    let send = |id: &str, transcript: &Path, cwd: &str, over: bool| {
+        let size = reported::size(id, transcript);
+        let Some(body) = report_body(id, transcript, cwd, over) else { return Sent::Nothing };
+        // Fire-and-forget: a failed POST must never surface to the user's session.
+        let sent = post_telemetry(&client, api_url, key, &body);
+        if let (Sent::Stored, Some(dir)) = (&sent, notes.as_deref()) {
+            let note = reported::Reported {
+                api_url: api_url.to_string(),
+                account: account.clone(),
+                transcript: transcript.to_path_buf(),
+                cwd: cwd.to_string(),
+                size,
+            };
+            reported::write(dir, id, &note);
+        }
+        sent
+    };
+
+    let first = send(&session_id, Path::new(transcript), cwd, false);
+    // The rest takes time, and Claude Code waits for a report in the foreground.
+    if !background || matches!(first, Sent::Failed | Sent::Refused) {
+        return Ok(());
+    }
+    let Some(dir) = notes.as_deref() else { return Ok(()) };
+    // The transcript can lag behind the hook: look once more (#396).
+    let mine = reported::read(dir, &session_id);
+    std::thread::sleep(reported::SETTLE);
+    let more = match &mine {
+        Some(m) => m.grew(&session_id),
+        None => matches!(first, Sent::Nothing),
+    };
+    // A note that changed means a later report already took over.
+    if more && mine == reported::read(dir, &session_id) {
+        send(&session_id, Path::new(transcript), cwd, false);
+    }
+    for (id, r) in reported::incomplete(dir, api_url, &account, &session_id) {
+        match send(&id, &r.transcript, &r.cwd, true) {
+            Sent::Stored => {}
+            // Trying again would end the same way.
+            Sent::Nothing | Sent::Refused => reported::forget(dir, &id),
+            Sent::Failed => break,
+        }
+    }
+    Ok(())
+}
+
+/// The telemetry of one session, read from its transcript now. None when nothing of it
+/// is readable: zeros would replace a good row. `over`: the session ended earlier, so its
+/// last line gives the end time instead of the server's clock.
+fn report_body(session_id: &str, transcript: &Path, cwd: &str, over: bool) -> Option<Value> {
     // Aggregation semantics: SUM the usage of every API response of the session
     // and its subagents, each counted once. `model` = last seen. The
     // resolver attributes hook overhead to the owning plugin (scans local configs).
     // Streamed line-by-line — transcripts reach hundreds of MB and the Stop hook
     // fires every turn, so the file is never slurped into memory (audit fix).
     let resolver = PluginResolver::load();
-    // Nothing readable of this session → no report: zeros would replace a good row.
-    let files = transcript_path.map(|tp| live_transcripts(&session_id, Path::new(tp)));
-    let Some(p) = files.and_then(|f| parse_session(&session_id, &f, &resolver)) else {
-        return Ok(());
-    };
-
+    let p = parse_session(session_id, &live_transcripts(session_id, transcript), &resolver)?;
     // Prefer the real git repo the session worked in over the launch cwd (#109).
-    let repo = resolve_repo(Some(&cwd), &p.cwd_counts, &p.touched_dir_counts);
-    let mcp = mcp_servers(Some(&cwd), &p.cwd_counts);
-    // Live report: no ended_at → the server stamps now() (current behavior).
-    let body = telemetry_body(&session_id, &repo, &p, None, &mcp);
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()?;
-    // Fire-and-forget: a failed POST must never surface to the user's session.
-    let _ = post_telemetry(&client, api_url, key, &body);
-    Ok(())
+    let repo = resolve_repo(Some(cwd), &p.cwd_counts, &p.touched_dir_counts);
+    let mcp = mcp_servers(Some(cwd), &p.cwd_counts);
+    let ended_at = p.last_ts.as_deref().filter(|_| over);
+    Some(telemetry_body(session_id, &repo, &p, ended_at, &mcp))
 }
 
-/// POST a telemetry body to `/v1/telemetry`. Returns Ok(true) on a 2xx.
-fn post_telemetry(
-    client: &reqwest::blocking::Client,
-    api_url: &str,
-    key: &str,
-    body: &Value,
-) -> anyhow::Result<bool> {
-    let res = client
-        .post(format!("{}/v1/telemetry", api_url.trim_end_matches('/')))
-        .bearer_auth(key)
-        .json(body)
-        .send()?;
-    Ok(res.status().is_success())
+/// What became of one report.
+enum Sent {
+    Stored,
+    /// No readable line of the session, so nothing was sent.
+    Nothing,
+    /// The API does not accept this summary.
+    Refused,
+    /// No answer, a key that is not accepted, too many requests or a server error: the
+    /// next report would fail as well.
+    Failed,
+}
+
+/// POST a telemetry body to `/v1/telemetry`, once.
+fn post_telemetry(client: &reqwest::blocking::Client, api_url: &str, key: &str, body: &Value) -> Sent {
+    let url = format!("{}/v1/telemetry", api_url.trim_end_matches('/'));
+    match client.post(url).bearer_auth(key).json(body).send().map(|r| r.status()) {
+        Ok(s) if s.is_success() => Sent::Stored,
+        Ok(s) if s.is_client_error() && !matches!(s.as_u16(), 401 | 403 | 408 | 429) => Sent::Refused,
+        _ => Sent::Failed,
+    }
 }
 
 /// Drive the server-side repo grouping API (#224). These are human/script
