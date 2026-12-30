@@ -424,6 +424,12 @@ fn cmd_setup(key: Option<&str>, api_url: &str, local: bool) -> anyhow::Result<()
     }
 
     println!("✓ API key {} saved to {} (mode 0600)", key_hint(key), cred.display());
+    // Never sent by themselves: the other key can belong to another account.
+    let waiting = reported::dir().map_or(0, |d| reported::waiting_for_another_key(&d, api_url, key));
+    if waiting > 0 {
+        println!("⚠ {waiting} session(s) are not fully sent, because their report used another API key.");
+        println!("  To send your sessions with this key: tokenmoth backfill --api-url {api_url}");
+    }
     if outcome.changed {
         println!("✓ tokenmoth hooks installed ({}) → {}", EVENTS.join(" + "), path.display());
     } else {
@@ -725,6 +731,8 @@ fn tokenmoth_on_path(current: &Path, path_var: &std::ffi::OsStr) -> Vec<(PathBuf
 
 fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
     let path = settings_path(local)?;
+    // Read first: when this fails, the hook stays and still needs its notes.
+    let mut root = load_settings(&path)?;
     if let Some(dir) = reported::dir().filter(|_| !local) {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -732,7 +740,6 @@ fn cmd_uninstall(local: bool) -> anyhow::Result<()> {
         println!("no settings file at {} — nothing to remove", path.display());
         return Ok(());
     }
-    let mut root = load_settings(&path)?;
     let removed = uninstall_hook(&mut root);
     let status_line = !local && limits::restore_status_line(&mut root)?;
     if removed == 0 && !status_line {
@@ -968,18 +975,34 @@ fn process_report(key: &str, api_url: &str, buf: &str, background: bool) -> anyh
     let account = reported::account(key);
     let send = |id: &str, transcript: &Path, cwd: &str, over: bool| {
         let size = reported::size(id, transcript);
-        let Some(body) = report_body(id, transcript, cwd, over) else { return Sent::Nothing };
+        let note = |size| reported::Reported {
+            api_url: api_url.to_string(),
+            account: account.clone(),
+            transcript: transcript.to_path_buf(),
+            cwd: cwd.to_string(),
+            size,
+        };
+        // Noted before anything else, so that a report that fails or is cut off leaves a
+        // trace: a later one sends the session again (#397).
+        let new = notes.as_deref().filter(|dir| {
+            !reported::read(dir, id).is_some_and(|n| n.api_url == api_url && n.account == account)
+        });
+        if let Some(dir) = new {
+            reported::write(dir, id, &note(0));
+        }
+        let Some(body) = report_body(id, transcript, cwd, over) else {
+            if let Some(dir) = new {
+                reported::forget(dir, id);
+            }
+            return Sent::Nothing;
+        };
         // Fire-and-forget: a failed POST must never surface to the user's session.
         let sent = post_telemetry(&client, api_url, key, &body);
-        if let (Sent::Stored, Some(dir)) = (&sent, notes.as_deref()) {
-            let note = reported::Reported {
-                api_url: api_url.to_string(),
-                account: account.clone(),
-                transcript: transcript.to_path_buf(),
-                cwd: cwd.to_string(),
-                size,
-            };
-            reported::write(dir, id, &note);
+        match (&sent, notes.as_deref(), new) {
+            (Sent::Stored, Some(dir), _) => reported::write(dir, id, &note(size)),
+            // Trying again would end the same way.
+            (Sent::Refused, _, Some(dir)) => reported::forget(dir, id),
+            _ => {}
         }
         sent
     };
@@ -1002,9 +1025,12 @@ fn process_report(key: &str, api_url: &str, buf: &str, background: bool) -> anyh
         send(&session_id, Path::new(transcript), cwd, false);
     }
     for (id, r) in reported::incomplete(dir, api_url, &account, &session_id) {
+        // Another report took it over since the list was made.
+        if reported::read(dir, &id).as_ref() != Some(&r) {
+            continue;
+        }
         match send(&id, &r.transcript, &r.cwd, true) {
             Sent::Stored => {}
-            // Trying again would end the same way.
             Sent::Nothing | Sent::Refused => reported::forget(dir, &id),
             Sent::Failed => break,
         }
@@ -1037,8 +1063,8 @@ enum Sent {
     Nothing,
     /// The API does not accept this summary.
     Refused,
-    /// No answer, a key that is not accepted, too many requests or a server error: the
-    /// next report would fail as well.
+    /// Anything that says nothing about the summary itself: no answer, a key that is not
+    /// accepted, too many requests, a server error, a wrong address. Worth another try later.
     Failed,
 }
 
@@ -1047,7 +1073,7 @@ fn post_telemetry(client: &reqwest::blocking::Client, api_url: &str, key: &str, 
     let url = format!("{}/v1/telemetry", api_url.trim_end_matches('/'));
     match client.post(url).bearer_auth(key).json(body).send().map(|r| r.status()) {
         Ok(s) if s.is_success() => Sent::Stored,
-        Ok(s) if s.is_client_error() && !matches!(s.as_u16(), 401 | 403 | 408 | 429) => Sent::Refused,
+        Ok(s) if matches!(s.as_u16(), 400 | 413 | 415 | 422) => Sent::Refused,
         _ => Sent::Failed,
     }
 }
@@ -1302,7 +1328,13 @@ fn cmd_backfill(
 
     let resolver = PluginResolver::load();
 
-    let (sessions, skipped) = sessions_to_send(&transcripts, &resolver, repo_filter, effective_since);
+    // The cutoff can be newer than a session whose report never got through (#397).
+    let notes = reported::dir();
+    let waiting = notes.as_deref().map(|d| reported::waiting(d, api_url)).unwrap_or_default();
+    let past_cutoff = if since.is_none() { waiting.clone() } else { HashSet::new() };
+
+    let (sessions, skipped) =
+        sessions_to_send(&transcripts, &resolver, repo_filter, effective_since, &past_cutoff);
     let total = sessions.len();
     if total == 0 {
         println!("nothing to backfill after filters ({skipped} file(s) skipped).");
@@ -1336,7 +1368,8 @@ fn cmd_backfill(
 
     // The newest end time in this batch — saved as the cutoff once everything
     // lands so the next run skips straight to newer sessions.
-    let batch_max = sessions.iter().filter_map(|s| s.ended_at.clone()).max();
+    // Never earlier than before: a waiting session can be older than the cutoff.
+    let batch_max = sessions.iter().filter_map(|s| s.ended_at.clone()).max().max(saved_cutoff.clone());
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -1347,6 +1380,11 @@ fn cmd_backfill(
         match post_with_retry(&client, api_url, &key, &s.body) {
             Some(counting) => {
                 sent += 1;
+                if let (Some(dir), Some(id)) = (notes.as_deref(), s.body["session_id"].as_str()) {
+                    if waiting.contains(id) {
+                        reported::forget(dir, id);
+                    }
+                }
                 api_is_current &= counting >= COUNTING_VERSION;
             }
             None => failed += 1,
@@ -1396,6 +1434,7 @@ fn sessions_to_send(
     resolver: &PluginResolver,
     repo_filter: Option<&str>,
     since: Option<&str>,
+    waiting: &HashSet<String>,
 ) -> (Vec<Backfilled>, u32) {
     // One session can span several files (a copy in a second project folder, a
     // continuation after compaction): they are counted together, each id once.
@@ -1424,7 +1463,8 @@ fn sessions_to_send(
         }
         // ISO-8601 timestamps order lexically, so a prefix compare against a
         // YYYY-MM-DD cutoff is correct. No timestamp → treat as before cutoff.
-        if since.is_some_and(|cutoff| p.last_ts.as_deref().is_none_or(|ts| ts < cutoff)) {
+        let old = since.is_some_and(|cutoff| p.last_ts.as_deref().is_none_or(|ts| ts < cutoff));
+        if old && !waiting.contains(&session_id) {
             continue;
         }
         let mcp = mcp_servers(None, &p.cwd_counts);
@@ -3365,7 +3405,7 @@ mod tests {
             let files = [dir.join("s1.jsonl"), dir.join("-Users-moth-app.jsonl")];
             std::fs::write(&files[0], &line).unwrap();
             std::fs::write(&files[1], json!({ "sessionId": "-Users-moth-app" }).to_string()).unwrap();
-            let (sent, skipped) = sessions_to_send(&files, &PluginResolver::default(), None, None);
+            let (sent, skipped) = sessions_to_send(&files, &PluginResolver::default(), None, None, &HashSet::new());
             let _ = std::fs::remove_dir_all(&dir);
             assert_eq!((sent.len(), skipped), (0, 2));
             // Refused before any request: the URL is not reachable.
@@ -3837,7 +3877,7 @@ mod tests {
         collect_jsonl(&fixture_projects(), &mut files);
         assert_eq!(files.len(), 3);
         files.retain(|p| is_session_file(p));
-        let run = || sessions_to_send(&files, &PluginResolver::default(), None, None).0;
+        let run = || sessions_to_send(&files, &PluginResolver::default(), None, None, &HashSet::new()).0;
         let (first, again) = (run(), run());
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].body["session_id"], json!(DEMO_SESSION));
@@ -3893,7 +3933,7 @@ mod tests {
         std::fs::write(&main, line("a") + "\n" + &line("b")).unwrap();
         std::fs::write(&cont, line("b") + "\n" + &line("c")).unwrap();
         let resolver = PluginResolver::default();
-        let send = |files: &[PathBuf]| sessions_to_send(files, &resolver, None, None);
+        let send = |files: &[PathBuf]| sessions_to_send(files, &resolver, None, None, &HashSet::new());
         let (both, skipped) = send(&[cont.clone(), main.clone()]);
         let (alone, _) = send(std::slice::from_ref(&cont));
         let live = parse_session("s1", &live_transcripts("s1", &cont), &resolver).unwrap();

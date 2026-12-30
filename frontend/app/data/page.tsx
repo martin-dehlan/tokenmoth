@@ -25,7 +25,7 @@ const SENT: { field: string; note: string }[] = [
     note: "the token counts per model, split by main thread or subagent, fast mode, prompts over 100k tokens and cache lifetime",
   },
   { field: "counting version", note: "a number for how the CLI counted, so old estimates can be told apart" },
-  { field: "end time", note: "sent by tokenmoth backfill for earlier sessions. For a live report our server records the time" },
+  { field: "end time", note: "sent for earlier sessions: by tokenmoth backfill, or when a later report sends one again. For a live report our server records the time" },
   { field: "CLI version", note: "version of the TokenMoth CLI, e.g. \"0.1.9\", to see which versions are in use" },
   { field: "repo groups", note: "not part of the summary: only when you run tokenmoth group, the group's name and the repo names in it" },
   { field: "source", note: "Claude Desktop sessions only: the fixed value \"desktop_mcp\"" },

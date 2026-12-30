@@ -203,12 +203,15 @@ fn a_cancelled_status_line_does_not_stop_the_sender() {
     drop(stdin);
     let (mut sender, _) = silent.accept().unwrap();
     let pid = line.id().to_string();
+    let start = std::time::Instant::now();
     let killed = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid])
         .output()
         .unwrap();
-    assert!(killed.status.success(), "{killed:?}");
+    // Not its exit code: once `sleep` is killed, the status line can end by itself before
+    // taskkill gets to it, which taskkill reports as an error.
     let _ = line.wait();
+    assert!(start.elapsed() < Duration::from_secs(10), "{killed:?}");
     // Reads the request, then waits: a living sender keeps the connection open.
     sender
         .set_read_timeout(Some(Duration::from_secs(1)))

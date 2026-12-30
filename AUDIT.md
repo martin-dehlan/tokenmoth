@@ -86,8 +86,15 @@ the last response of its turn is in the file. Each report notes the transcript's
 `~/.tokenmoth/sessions/<session id>.json` (local only: it holds paths and a fingerprint of
 the key, never the key). The background report looks once more after two seconds. It then
 sends sessions of the same server and account again whose transcript has grown since and is
-no longer being written to. The upsert keeps this from counting twice. A session none of
-whose reports reached the API has no note; only `backfill` finds it.
+no longer being written to. The upsert keeps this from counting twice. A session
+whose hooks never ran has no note; only `backfill` finds it.
+
+**Correction 3 (#397):** a report that failed to send was dropped. The note is now written
+before the request, with size 0 until the API has stored a report, so the same background step
+sends the session once the API answers. Only 400, 413, 415 and 422 judge the summary and drop
+the note; any other failure keeps it and ends the run. A note waits for the key it was made
+with, because another key can belong to another account: `setup` then names `backfill`, which
+sends with the new key and includes waiting sessions older than its cutoff.
 
 ## Finding 6 — Stack verdict 🟢
 
