@@ -12,6 +12,7 @@
 use crate::{atomic_write, live_transcripts, subagent_files, user_home};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -100,11 +101,9 @@ pub fn waiting_for_another_key(dir: &Path, api_url: &str, key: &str) -> usize {
     unfinished(dir, "").iter().filter(|(_, r)| r.api_url == api_url && r.account != account).count()
 }
 
-/// `backfill` sent the session with `key`, so it no longer waits for another one.
-pub fn forget_another_key(dir: &Path, session_id: &str, api_url: &str, key: &str) {
-    if read(dir, session_id).is_some_and(|r| r.api_url == api_url && r.account != account(key)) {
-        forget(dir, session_id);
-    }
+/// The sessions of this server that wait to be sent, whichever key they were noted with.
+pub fn waiting(dir: &Path, api_url: &str) -> HashSet<String> {
+    unfinished(dir, "").into_iter().filter(|(_, r)| r.api_url == api_url).map(|(id, _)| id).collect()
 }
 
 /// Every session that ended with lines the API does not have. Drops the notes of sessions

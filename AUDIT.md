@@ -91,9 +91,10 @@ whose hooks never ran has no note; only `backfill` finds it.
 
 **Correction 3 (#397):** a report that failed to send was dropped. The note is now written
 before the request, with size 0 until the API has stored a report, so the same background step
-sends the session once the API answers. No answer, 401, 403, 408, 429 and 5xx keep the note and
-end the run; any other 4xx drops it. A note waits for the key it was made with, because another
-key can belong to another account: `setup` then names `backfill`, which sends with the new key.
+sends the session once the API answers. Only 400, 413, 415 and 422 judge the summary and drop
+the note; any other failure keeps it and ends the run. A note waits for the key it was made
+with, because another key can belong to another account: `setup` then names `backfill`, which
+sends with the new key and includes waiting sessions older than its cutoff.
 
 ## Finding 6 — Stack verdict 🟢
 

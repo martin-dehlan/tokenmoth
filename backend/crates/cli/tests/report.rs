@@ -242,7 +242,13 @@ fn a_refused_session_is_dropped_and_a_failure_keeps_the_rest_for_later() {
     let home = Home::new("status");
     let (sessions, b) = (["a1", "a2"], home.transcript("b"));
     respond(&b, "m1", 1);
-    for (status, requests, notes_left) in [(429, 1, 2), (500, 1, 2), (401, 1, 2), (400, 2, 0)] {
+    for (status, requests, notes_left) in [
+        (429, 1, 2),
+        (500, 1, 2),
+        (401, 1, 2),
+        (404, 1, 2),
+        (400, 2, 0),
+    ] {
         let (url, rx) = api_answering(move |request| {
             let recovered = request.contains("\"session_id\":\"a") && request.contains("ended_at");
             if recovered {
@@ -354,6 +360,12 @@ fn a_revoked_key_leaves_the_session_to_backfill_with_the_new_one() {
     home.foreground("a", &url);
     assert_eq!(sent(&rx).0, "a");
     revoked.store(false, SeqCst);
+    // An earlier backfill whose cutoff is newer than the waiting session.
+    std::fs::write(
+        home.0.join(".tokenmoth/backfill-state.json"),
+        json!({ format!("{url}#v2"): "2026-12-02T00:00:00.000Z" }).to_string(),
+    )
+    .unwrap();
 
     let cli = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tokenmoth"));
@@ -380,6 +392,12 @@ fn a_revoked_key_leaves_the_session_to_backfill_with_the_new_one() {
 
     cli(&["backfill", "--yes"]);
     assert_eq!(sent(&rx).0, "a");
+    let state = std::fs::read_to_string(home.0.join(".tokenmoth/backfill-state.json")).unwrap();
+    assert!(
+        state.contains("2026-12-02"),
+        "the cutoff does not go back: {state}"
+    );
+    assert!(!home.note("a").exists());
     let out = cli(&["setup", "--key", "tm_new"]);
     assert!(!out.contains("another API key"), "{out}");
 }
